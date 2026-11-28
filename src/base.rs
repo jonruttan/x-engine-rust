@@ -138,7 +138,8 @@ pub const ENV_ROOT: usize = 25;
 pub const ERR: usize = 26;
 pub const HEAP_ROOT_CHAIN: usize = 27;
 
-/// Where the environment sits, since the engine reads it constantly.
+/// The `env` route, the reference's current-env field; a top-level form
+/// evaluates in `env_of`, the root slot.
 const ENV_SLOT: usize = 7;
 const PRIMS_SLOT: usize = 0;
 
@@ -231,7 +232,10 @@ pub fn fill(o: &mut Objects, base: Obj, catalogue: Obj, env: EnvId) {
     let env_obj = o.env_obj(env);
     set_slot(o, base, PRIMS_SLOT, catalogue);
     set_slot(o, base, ENV_SLOT, env_obj);
-    set_slot(o, base, ENV_ROOT, env_obj);
+    // The root slot is the rest of a holder, so x-lang can repoint it with
+    // set-rest! as it does the reference's.
+    let root = o.spair(NIL, env_obj);
+    set_slot(o, base, ENV_ROOT, root);
 
     // The library's own slots, laid out the way it reads them.
     // A fresh base's line counter reads 1: the first line of the source is
@@ -325,13 +329,15 @@ pub(crate) fn slot(o: &Objects, base: Obj, n: usize) -> Obj {
     o.first(cell(o, base, n))
 }
 
-/// The environment this base names.
+/// The environment a top-level form evaluates in: the base's root slot.
 ///
-/// Read back through the base's own committed route rather than from a side
-/// table, so the descriptor and the engine cannot disagree about where a base
-/// keeps its bindings.
+/// The rest of the env-root holder, as the reference's env-root is the rest
+/// half of its env pair. The engine reads it afresh for every top-level form,
+/// as `x_toplevel_enter` sets env from env-root, so x-lang moving the root
+/// slot (`%module-program!` gives a program its own environment under the
+/// platform's) moves where `include`, `eval!` and the program's forms bind.
 pub fn env_of(o: &Objects, base: Obj) -> EnvId {
-    o.env_id(slot(o, base, ENV_SLOT))
+    o.env_id(o.rest(slot(o, base, ENV_ROOT)))
 }
 
 pub fn catalogue_of(o: &Objects, base: Obj) -> Obj {
@@ -510,7 +516,13 @@ mod tests {
                     _ => return Some((name.to_string(), usize::MAX, false)),
                 };
                 let rs = steps.iter().take_while(|s| **s == "r").count();
-                let clean = steps[rs..].iter().all(|s| *s == "f");
+                // A row may end in one `r` past its `f` run: it names the rest
+                // of a holder the slot keeps, as env-root does.
+                let tail = match steps[rs..].split_last() {
+                    Some((&"r", init)) if !init.is_empty() => init,
+                    _ => &steps[rs..],
+                };
+                let clean = tail.iter().all(|s| *s == "f");
                 Some((name.to_string(), rs, clean))
             })
             .collect();
@@ -523,7 +535,10 @@ mod tests {
                 .iter()
                 .find(|(n, _, _)| n == route)
                 .unwrap_or_else(|| panic!("no base-paths.x row for route {route}"));
-            assert!(row.2, "route {route}: steps are not r-run then f-run");
+            assert!(
+                row.2,
+                "route {route}: steps are not r-run, f-run, then at most one r"
+            );
             assert_eq!(row.1, i, "route {route}: r-count disagrees with its slot");
         }
     }

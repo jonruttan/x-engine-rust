@@ -83,8 +83,9 @@
   (error-handler base f r r r r r r r r r r r r r r r r r r r r r r r)
   ; The true SINGLETON, a row that lands on the value as false's is.
   (true          base f r r r r r r r r r r r r r r r r r r r r r r r r f)
-  ; The root environment, (bindings . ()), whose bindings are a tree.
-  (env-root base f r r r r r r r r r r r r r r r r r r r r r r r r r f)
+  ; The root environment holder, whose rest is the environment a top-level
+  ; form evaluates in, (bindings . ()), whose bindings are a tree.
+  (env-root base f r r r r r r r r r r r r r r r r r r r r r r r r r f r)
   ; The raised-error value: one ERR, (code . subject), each a string atom a
   ; raise repoints.  x-lang reaches its type through it.
   (err base f r r r r r r r r r r r r r r r r r r r r r r r r r r f)
