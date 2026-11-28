@@ -99,10 +99,23 @@ impl Objects {
     }
 
     /// Write a message into an error atom's region, truncating to fit.
+    ///
+    /// The region is only as long as the run that holds it. A state image
+    /// rebuilds the base's ERR atoms over runs the length of the text they held
+    /// when the image was written, so a longer message is not written into one:
+    /// the atom is given a scratch run first, and the run it held goes back to
+    /// the heap when the atom owns it.
     pub(crate) fn error_atom_set(&mut self, atom: Obj, text: &str) {
-        let at = self.data(atom, 0).as_addr();
+        let mut at = self.data(atom, 0).as_addr();
         let bytes = text.as_bytes();
         let n = bytes.len().min(ERROR_SCRATCH);
+        if self.heap.run_bytes(at).map_or(true, |cap| cap < n + 1) {
+            if self.has_attr(atom, crate::objects::ATTR_OWN) {
+                self.heap.free_bytes(at);
+            }
+            at = self.heap.alloc_bytes(ERROR_SCRATCH + 1);
+            self.set_data(atom, 0, Word(at.raw()));
+        }
         for (i, &b) in bytes[..n].iter().enumerate() {
             self.heap.set_byte(at.plus(i as u64), b);
         }
@@ -190,6 +203,24 @@ mod tests {
     fn strings_are_not_interned() {
         let mut o = Objects::new();
         assert_ne!(o.str_new("a"), o.str_new("a"));
+    }
+
+    /// An error atom over a run shorter than the message, as an image rebuilds
+    /// the ERR's atoms, takes the whole message and leaves the next run alone.
+    #[test]
+    fn a_long_message_never_writes_past_a_short_run() {
+        let mut o = Objects::new();
+        let atom = o.handle("ab");
+        let next = o.str_new("neighbour");
+        let long = "Unbound SYMBOL, a message longer than the run it was rebuilt over";
+        o.error_atom_set(atom, long);
+        let at = o.data(atom, 0).as_addr();
+        let text: Vec<u8> = (0..)
+            .map(|i| o.heap.byte(at.plus(i)))
+            .take_while(|&b| b != 0)
+            .collect();
+        assert_eq!(text, long.as_bytes());
+        assert_eq!(o.str_val(next), "neighbour");
     }
 
     #[test]

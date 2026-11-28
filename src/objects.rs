@@ -861,6 +861,14 @@ impl Objects {
         self.heap.set_word(at, Word(w | bits));
     }
 
+    pub(crate) fn has_attr(&self, o: Obj, bits: u64) -> bool {
+        if o.is_nil() {
+            return false;
+        }
+        let at = o.addr().plus(SLOT_FLAGS * WORD as u64);
+        self.heap.word(at).raw() & bits != 0
+    }
+
     pub fn is(&self, o: Obj, flags: Flags) -> bool {
         !o.is_nil() && self.flags(o) == flags
     }
