@@ -1145,8 +1145,13 @@ impl Engine {
     /// Wrap values in `(lit x)` so that calling a combiner with an
     /// already-computed argument list does not evaluate them a second time. For
     /// a symbol value the difference is a live unbound-name error, not a nuance.
+    ///
+    /// The head is the engine's own base's `lit`, whichever base is running:
+    /// the spine may be evaluated in another base's environment, as the
+    /// tokenizer runs a child's handlers against the caller's. The engine's
+    /// base binds that symbol itself, and a made base finds it by spelling.
     pub fn quote_values(&mut self, vals: &[Obj]) -> Obj {
-        let lit = self.objects.sym(crate::vocabulary::LIT);
+        let lit = self.objects.sym_shared(crate::vocabulary::LIT);
         let mut out = NIL;
         for &v in vals.iter().rev() {
             let inner = self.objects.pair(v, NIL);
