@@ -436,6 +436,11 @@ impl Engine {
     /// Build the catalogue: `((ns . ((method . prim) ...)) ...)`, the layout
     /// x-lang walks the base to find. Namespace and method symbols are interned, so the
     /// lookups the prelude performs are pointer comparisons.
+    ///
+    /// LIST pairs throughout, as x_prims_file builds it with x_mklist: the
+    /// catalogue is data x-lang walks with `List map`, and `prim-reg!` prepends
+    /// list pairs onto the engine's own entries, so a structural cell there
+    /// ends the list partway.
     fn file_catalogue(&mut self) -> Obj {
         let rows = self.coord_prims.clone();
         let mut namespaces: Vec<(&str, Vec<(&str, Obj)>)> = Vec::new();
@@ -450,12 +455,12 @@ impl Engine {
             let mut methods = NIL;
             for (m, o) in ms.iter().rev() {
                 let msym = self.objects.sym(m);
-                let entry = self.objects.spair(msym, *o);
-                methods = self.objects.spair(entry, methods);
+                let entry = self.objects.pair(msym, *o);
+                methods = self.objects.pair(entry, methods);
             }
             let nsym = self.objects.sym(ns);
-            let nsentry = self.objects.spair(nsym, methods);
-            cat = self.objects.spair(nsentry, cat);
+            let nsentry = self.objects.pair(nsym, methods);
+            cat = self.objects.pair(nsentry, cat);
         }
         cat
     }
@@ -655,6 +660,29 @@ mod tests {
             .expect("bound");
             let filed = lookup_coord(&mut e, catalogue, ns, m).expect("filed");
             assert_eq!(bare, filed, "`{}` and ({} {}) differ", name, ns, m);
+        }
+    }
+
+    /// The catalogue is a list of lists to its last cell, as x_prims_file
+    /// builds it: x-lang walks it with `List map` and files its own entries
+    /// onto it with list pairs.
+    #[test]
+    fn the_catalogue_is_list_pairs_throughout() {
+        let e = Engine::new();
+        let catalogue = base::catalogue_of(&e.objects, e.base);
+        let o = &e.objects;
+        let mut cur = catalogue;
+        while !cur.is_nil() {
+            assert!(o.is_pair(cur), "a catalogue spine cell");
+            let dom = o.first(cur);
+            assert!(o.is_pair(dom), "a domain cell");
+            let mut m = o.rest(dom);
+            while !m.is_nil() {
+                assert!(o.is_pair(m), "a method spine cell");
+                assert!(o.is_pair(o.first(m)), "a method entry");
+                m = o.rest(m);
+            }
+            cur = o.rest(cur);
         }
     }
 
