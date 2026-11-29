@@ -153,7 +153,12 @@ impl Engine {
                 let args = self.objects.rest(call);
                 self.eval_call(f, args, env)?
             }
-            CALLABLE_APPLY | OBJ_PRIM_CALL => {
+            CALLABLE_APPLY => {
+                let call = arg(self, 0);
+                let f = self.objects.first(call);
+                self.eval_call(f, self.objects.rest(call), env)?
+            }
+            OBJ_PRIM_CALL => {
                 let call = arg(self, 0);
                 let f = self.objects.first(call);
                 let vals: Vec<Obj> = self.objects.list(self.objects.rest(call)).collect();

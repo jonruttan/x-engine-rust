@@ -693,14 +693,6 @@ impl Engine {
     /// made every `let` in a tail position grow the Rust stack. 50,000 frames of
     /// `(let ((m (- n 1))) (self m))` overflowed it.
     pub fn call_with_values_tail(&mut self, callee: Obj, vals: &[Obj], env: EnvId) -> EvalResult {
-        // Anything but a procedure goes through the callable-apply slot, as
-        // x_prim_apply calls x_callable_apply through it: a language that
-        // stored its own routine there (x/tool/fn-compile.x hands a compiled
-        // function its values that way) is asked first.
-        if !self.is_procedure(callee) && self.slot_replaced(crate::slots::CALLABLE_APPLY).is_some()
-        {
-            return self.call_with_values(callee, vals, env);
-        }
         let mark = self.root_mark();
         self.root_push(callee);
         for v in vals {
@@ -717,9 +709,19 @@ impl Engine {
             self.value_spine(vals)
         };
         self.root_push(spine);
-        let out = match self.combine(callee, spine, env) {
-            Some(r) => r,
-            None => Ok(callee),
+        // Anything but a procedure goes through the callable-apply slot, as
+        // x_prim_apply calls x_callable_apply through it: a language that
+        // stored its own routine there (x/tool/fn-compile.x hands a compiled
+        // function its values that way) is asked first.
+        let out = if !self.is_procedure(callee)
+            && self.slot_replaced(crate::slots::CALLABLE_APPLY).is_some()
+        {
+            self.slot_apply(callee, spine, env)
+        } else {
+            match self.combine(callee, spine, env) {
+                Some(r) => r,
+                None => Ok(callee),
+            }
         };
         self.root_truncate(mark);
         out
@@ -737,7 +739,18 @@ impl Engine {
         for v in vals {
             self.root_push(*v);
         }
-        let spine = self.value_spine(vals);
+        let spine = self.own_spine(callee, vals);
+        self.root_push(spine);
+        let out = self.slot_apply(callee, spine, env);
+        self.root_truncate(mark);
+        out
+    }
+
+    /// Hand `(callee . spine)` to the callable-apply slot. The spine is
+    /// already in the form the callee is called with: the slot's engine
+    /// routine calls it as it stands, as `x_callable_apply` calls a primitive.
+    fn slot_apply(&mut self, callee: Obj, spine: Obj, env: EnvId) -> EvalResult {
+        let mark = self.root_mark();
         let call = self.objects.pair(callee, spine);
         self.root_push(call);
         let mut run = [self.jit_real(call)];
@@ -748,6 +761,19 @@ impl Engine {
         Ok(self.jit_obj(out?))
     }
 
+    /// The spine the engine's own callable-apply calls a combiner with.
+    ///
+    /// A FOREIGN callee takes the values RAW: the (lit v) wrap protects a
+    /// closure from double-eval, but emitted analyser code reads spine
+    /// slots without eval, per the C ABI (see value_spine).
+    fn own_spine(&mut self, callee: Obj, vals: &[Obj]) -> Obj {
+        if self.objects.is_foreign(callee) {
+            self.value_spine(vals)
+        } else {
+            self.quote_values(vals)
+        }
+    }
+
     /// The engine's own callable-apply: call a combiner with values already
     /// computed.
     pub(crate) fn apply_values_own(&mut self, callee: Obj, vals: &[Obj], env: EnvId) -> EvalResult {
@@ -756,20 +782,12 @@ impl Engine {
         // values still waiting in the caller's slice — and callers hand this a
         // plain Rust slice from anywhere: `apply`, the class dispatcher, every
         // reader handler.
-        //
-        // A FOREIGN callee takes the values RAW: the (lit v) wrap protects a
-        // closure from double-eval, but emitted analyser code reads spine
-        // slots without eval, per the C ABI (see value_spine).
         let mark = self.root_mark();
         self.root_push(callee);
         for v in vals {
             self.root_push(*v);
         }
-        let spine = if self.objects.is_foreign(callee) {
-            self.value_spine(vals)
-        } else {
-            self.quote_values(vals)
-        };
+        let spine = self.own_spine(callee, vals);
         self.root_push(spine);
         let out = self.eval_call(callee, spine, env);
         self.root_truncate(mark);
@@ -1175,6 +1193,22 @@ mod tests {
     // These exercise the EVALUATOR directly, not the instructions that ride
     // on it: what self-evaluates, what a non-callable head does, how arguments
     // line up with names.
+
+    /// The slot's engine routine calls with the spine it is handed. `apply`
+    /// quotes what a primitive is to see as itself, so a second quote here
+    /// handed `first` the quote form and not the list.
+    #[test]
+    fn the_slot_routine_calls_with_the_spine_as_it_stands() {
+        let (mut e, spine) = eval_ok("(lit ((lit (x y))))");
+        let first = e.eval_str("first").expect("first");
+        let call = e.objects.pair(first, spine);
+        let mut run = [e.jit_real(call)];
+        let out = e
+            .slot_run(crate::slots::CALLABLE_APPLY, &mut run)
+            .expect("callable-apply");
+        let x = e.objects.sym("x");
+        assert_eq!(e.jit_obj(out), x);
+    }
 
     #[test]
     fn literals_evaluate_to_themselves() {
