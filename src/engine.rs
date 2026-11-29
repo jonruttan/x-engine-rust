@@ -569,12 +569,18 @@ impl Engine {
     /// map holds only DISPLACED tables, so re-entering the running base must
     /// not swap. The displaced base rides `base_stack`, which the collector
     /// roots: a host base may have no other reference while a child runs.
+    ///
+    /// The displaced TABLE goes in the map under the displaced base, which the
+    /// collector roots as it roots every table there. Held anywhere else, a
+    /// collection the child runs frees the host's interned-but-unbound
+    /// symbols, and the host's table names freed objects when it is back.
     pub fn in_base<T>(&mut self, base: Obj, f: impl FnOnce(&mut Self) -> T) -> T {
         if base == self.base {
             return f(self);
         }
         let table = self.base_syms.remove(&base).unwrap_or_default();
         let outer = self.objects.swap_symbols(table);
+        self.base_syms.insert(self.base, outer);
         self.base_stack.push(self.base);
         let prev = std::mem::replace(&mut self.base, base);
         // The stamp source and the state nodes follow — the reference's
@@ -590,6 +596,7 @@ impl Engine {
         self.objects.state_nodes = outer_nodes;
         self.objects.loc_nodes = outer_loc;
         self.base_stack.pop();
+        let outer = self.base_syms.remove(&prev).unwrap_or_default();
         let inner = self.objects.swap_symbols(outer);
         self.base_syms.insert(base, inner);
         result
@@ -684,6 +691,23 @@ mod tests {
             }
             cur = o.rest(cur);
         }
+    }
+
+    /// A collection run while a child base is current keeps the host's
+    /// symbols: a name the host interned and never bound has no reference but
+    /// its table, and that table is displaced while the child runs.
+    #[test]
+    fn a_collection_in_a_child_keeps_the_host_symbols() {
+        let mut e = Engine::new();
+        let host = e.base;
+        let s = e.objects.sym("zz-interned-never-bound");
+        let child = e.make_base();
+        e.root_push(child);
+        e.in_base(child, |e| e.collect());
+        assert_eq!(e.base, host);
+        assert!(!e.objects.is_freed(s), "the host's symbol was swept");
+        assert_eq!(e.objects.sym("zz-interned-never-bound"), s);
+        assert_eq!(e.objects.sym_name(s), "zz-interned-never-bound");
     }
 
     fn lookup_coord(e: &mut Engine, catalogue: Obj, ns: &str, m: &str) -> Option<Obj> {
