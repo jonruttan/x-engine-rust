@@ -172,6 +172,16 @@ impl Heap {
         start
     }
 
+    /// The length in bytes of the run [`Heap::alloc_bytes`] made at `at`, read
+    /// from the word before it; `None` outside the arena.
+    pub fn run_bytes(&self, at: Addr) -> Option<usize> {
+        let i = self.index(at)?;
+        if i == 0 {
+            return None;
+        }
+        Some(self.words[i - 1] as usize * WORD)
+    }
+
     /// Return a run [`Heap::alloc_bytes`] made, as the reference's sweep
     /// frees an owned object's allocation.
     pub fn free_bytes(&mut self, at: Addr) {
