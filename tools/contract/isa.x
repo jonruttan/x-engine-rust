@@ -54,6 +54,9 @@
   (heap chain-clear! gc)
   (heap check gc)             ; DEBUG: verify every reference slot on the chain
   (alloc limit! gc)           ; ENFORCED, not merely recorded
+  (image rebuild! alloc)      ; allocate and patch every object of a state image
+  (image save! types)         ; one object's payload through its type's save handler
+  (image write! types)        ; the object table and blob of a state image
 
   ; --- the reader's tape and scorer ---
   ; An analyser is a state machine whose states are FUNCTIONS, and a token must
@@ -192,6 +195,8 @@
   (sys read-char sys)
   (sys exit sys)
   (sys clock sys)             ; process CPU time in microseconds, and MONOTONIC
+  (signal catch sys)          ; record a signal's arrival
+  (signal take sys)           ; the arrival, taken once
 )))
 
 (def %isa-bare (lit (
