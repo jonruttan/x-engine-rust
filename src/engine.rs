@@ -509,6 +509,17 @@ impl Engine {
         crate::base::set(&mut self.objects, base, crate::base::SIGINT, f);
     }
 
+    /// The name an instruction-set row is bound under in the base being
+    /// furnished: the shared symbol in the engine's own base, and the made
+    /// base's own symbol in one `base make` made.
+    fn base_sym(&mut self, name: &str) -> Obj {
+        if self.objects.symbols.own_all() {
+            self.objects.sym(name)
+        } else {
+            self.objects.sym_shared(name)
+        }
+    }
+
     /// A new root environment carrying the instruction set.
     fn furnish_root_env(&mut self) -> EnvId {
         let env = self.envs.push_root(&mut self.objects);
@@ -516,10 +527,10 @@ impl Engine {
         // `#t` and `#f` are instruction-level too: a form read in the host and
         // evaluated in a child must find them. They are `%isa-values` rows in
         // their own right, which is why they are declared and not merely bound.
-        let t = self.objects.sym_shared(crate::vocabulary::TRUE);
+        let t = self.base_sym(crate::vocabulary::TRUE);
         let to = self.objects.true_obj();
         self.envs.bind(&mut self.objects, env, t, to);
-        let f = self.objects.sym_shared(crate::vocabulary::FALSE);
+        let f = self.base_sym(crate::vocabulary::FALSE);
         let fo = self.objects.false_obj();
         self.envs.bind(&mut self.objects, env, f, fo);
 
@@ -539,7 +550,7 @@ impl Engine {
             (crate::vocabulary::X_VERSION, X_EXPR_VERSION),
             (crate::vocabulary::X_RELEASE, env!("X_RELEASE")),
         ] {
-            let sym = self.objects.sym_shared(name);
+            let sym = self.base_sym(name);
             let v = self.objects.str_new(text);
             self.envs.bind(&mut self.objects, env, sym, v);
         }
@@ -552,13 +563,19 @@ impl Engine {
         // The objects themselves are SHARED, not copied per base, which is also
         // what the reference does: a child's `%sigint-flag` is `(obj same?)` to
         // the host's, so a signal is visible from wherever it is observed.
-        let eof = self.objects.sym_shared(crate::vocabulary::TOKEN_EOF);
+        let eof = self.base_sym(crate::vocabulary::TOKEN_EOF);
         let (t, f) = (self.token_eof, self.sigint_flag);
         self.envs.bind(&mut self.objects, env, eof, t);
-        let flag = self.objects.sym_shared(crate::vocabulary::SIGINT_FLAG);
+        let flag = self.base_sym(crate::vocabulary::SIGINT_FLAG);
         self.envs.bind(&mut self.objects, env, flag, f);
 
         for (sym, obj) in self.prim_bindings.clone() {
+            let sym = if self.objects.symbols.own_all() {
+                let name = self.objects.sym_name(sym);
+                self.objects.sym(&name)
+            } else {
+                sym
+            };
             self.envs.bind(&mut self.objects, env, sym, obj);
         }
         env
@@ -748,12 +765,50 @@ mod tests {
         let b = e.make_base();
         let env = e.base_env(b);
         for name in ["#t", "#f"] {
-            let sym = e.objects.sym(name);
-            assert!(
-                e.envs.lookup(&e.objects, env, sym).is_some(),
-                "`{}` unbound",
-                name
-            );
+            let found = e.in_base(b, |e| {
+                let sym = e.objects.sym(name);
+                e.envs.lookup(&e.objects, env, sym).is_some()
+            });
+            assert!(found, "`{}` unbound", name);
         }
+    }
+
+    /// A made base interns an instruction's name for itself, as the reference
+    /// does: the name it reads is its own symbol, carrying its own type, and
+    /// it is bound there.
+    #[test]
+    fn a_made_base_binds_its_own_instruction_names() {
+        let mut e = Engine::new();
+        let host = e.objects.sym("first");
+        let host_type = e.objects.type_of_word(host);
+        let b = e.make_base();
+        let env = e.base_env(b);
+        let (own, own_type, bound) = e.in_base(b, |e| {
+            let own = e.objects.sym("first");
+            let bound = e.envs.lookup(&e.objects, env, own).is_some();
+            (own, e.objects.type_of_word(own), bound)
+        });
+        assert_ne!(own, host);
+        assert_ne!(own_type, host_type);
+        assert!(bound);
+    }
+
+    /// A spine quoted while a child runs evaluates in the host's environment,
+    /// as the tokenizer evaluates a child's handlers against its caller's, and
+    /// in the child's own.
+    #[test]
+    fn a_spine_quoted_in_a_child_evaluates_in_either_base() {
+        let mut e = Engine::new();
+        let host_env = e.root_env();
+        let b = e.make_base();
+        let child_env = e.base_env(b);
+        let (in_host, in_child) = e.in_base(b, |e| {
+            let x = e.objects.sym("x");
+            let spine = e.quote_values(&[x]);
+            let q = e.objects.first(spine);
+            (e.eval(q, host_env).unwrap(), e.eval(q, child_env).unwrap())
+        });
+        let x = e.in_base(b, |e| e.objects.sym("x"));
+        assert_eq!((in_host, in_child), (x, x));
     }
 }

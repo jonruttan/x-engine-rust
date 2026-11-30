@@ -176,23 +176,22 @@ mod tests {
         )));
     }
 
-    /// THE EXCEPTION that makes the rest work: an instruction's name is the
-    /// same object in every base, so a form read in the host evaluates in a
-    /// child at all. Without it, per-base interning plus identity lookup would
-    /// leave every cross-base form unbound.
+    /// An instruction's name is interned per base too, as the reference
+    /// interns: a child's `first` is not the host's.
     #[test]
-    fn instruction_names_are_shared_across_bases() {
+    fn instruction_names_are_per_base() {
         assert!(truthy(&bases(
             r#"(def b (%mkb))
                (%bind b (lit mk) (%coord (lit str) (lit ->sym)))
                (%bind b (lit same) (%coord (lit obj) (lit eq?)))
-               (match ((%beval b (lit (same (mk "+") (lit +))))
-                       (%beval b (lit (same (mk "first") (lit first)))))
-                      (#t ()))"#
+               (match ((%beval b (lit (same (mk "+") (lit +)))) ())
+                      ((%beval b (lit (same (mk "first") (lit first)))) ())
+                      (#t 1))"#
         )));
     }
 
-    /// And the host-read form itself runs, which is the practical consequence.
+    /// A form read in the host still runs in a child: its root frame looks a
+    /// foreign name up as its own symbol of that spelling.
     #[test]
     fn a_form_read_in_the_host_evaluates_in_a_child() {
         assert_eq!(int_of(&bases("(%beval (%mkb) (lit (+ 2 3)))")), 5);

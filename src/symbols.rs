@@ -10,15 +10,21 @@
 //! would compare false against the same name written as a literal while every
 //! other test still passed.
 //!
-//! SHARED ACROSS BASES, deliberately. `base bind` hands a name from one base into
-//! another and the receiving base must look it up under the object it was given,
-//! so the two contexts have to agree on what the symbol `answer` is.
+//! PER BASE, as the reference interns. The engine's own base also answers
+//! from the shared table, which holds the instruction names; a base `base make`
+//! makes interns every name in its own table, so each of its symbols carries
+//! its own types. A symbol another base interned is looked up as this base's
+//! own symbol of its spelling (`Envs::lookup_entry`), as `x_env_own_symbol`
+//! does, which is what lets a form the host read run in a child.
 
 use crate::obj::Obj;
 use std::collections::HashMap;
 
 pub struct Symbols {
     table: HashMap<String, Obj>,
+    /// Every name is interned here, the shared table never consulted: the
+    /// table of a base `base make` made.
+    own_all: bool,
 }
 
 impl Symbols {
@@ -27,10 +33,26 @@ impl Symbols {
         self.table.values().copied().collect()
     }
 
+    /// The engine's own base's table, which answers an instruction name from
+    /// the shared table.
     pub fn new() -> Self {
         Symbols {
             table: HashMap::new(),
+            own_all: false,
         }
+    }
+
+    /// A made base's table: every name interned in it.
+    pub fn for_base() -> Self {
+        Symbols {
+            table: HashMap::new(),
+            own_all: true,
+        }
+    }
+
+    /// Whether this table interns every name itself.
+    pub fn own_all(&self) -> bool {
+        self.own_all
     }
 
     /// The object already interned under this name, if any.
@@ -45,9 +67,10 @@ impl Symbols {
     }
 }
 
+/// A made base's table: a base with no table yet is one `base make` made.
 impl Default for Symbols {
     fn default() -> Self {
-        Self::new()
+        Self::for_base()
     }
 }
 

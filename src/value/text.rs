@@ -134,10 +134,13 @@ impl Objects {
     }
 
     pub fn sym(&mut self, name: &str) -> Obj {
-        // Instruction names first: they are the same object in every base, so a
-        // per-base intern must never mint a second one.
-        if let Some(o) = self.shared_symbols.get(name) {
-            return o;
+        // Instruction names first in the engine's own base: the shared table
+        // holds them, so that base must never mint a second one. A made base
+        // interns every name itself, so its symbols carry its own types.
+        if !self.symbols.own_all() {
+            if let Some(o) = self.shared_symbols.get(name) {
+                return o;
+            }
         }
         if let Some(o) = self.symbols.get(name) {
             return o;
@@ -174,6 +177,9 @@ impl Objects {
             return None;
         }
         let name = self.sym_name(o);
+        if self.symbols.own_all() {
+            return self.symbols.get(&name);
+        }
         self.shared_symbols
             .get(&name)
             .or_else(|| self.symbols.get(&name))
