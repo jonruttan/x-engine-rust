@@ -215,6 +215,7 @@ pub const TABLE: &[PrimDef] = &[
 #[cfg(test)]
 mod tests {
     use crate::engine::Engine;
+    use crate::obj::NIL;
     use crate::testkit::{raises, truthy, CATALOGUE};
 
     /// NIL, not a byte count. Both halves of the contract in one assertion, the
@@ -304,5 +305,35 @@ mod tests {
         let got = crate::testkit::int_of(&src);
         let _ = std::fs::remove_file(&p);
         assert_eq!(got, 7);
+    }
+
+    /// A file read through a region smaller than itself, as x-lang's loader
+    /// reads one through a 64 KB string: every form arrives, and the bytes
+    /// after the region are untouched.
+    #[test]
+    fn a_file_longer_than_its_region_reads_inside_it() {
+        use std::os::unix::io::AsRawFd;
+        let p = std::env::temp_dir().join(format!("xrs-region-{}.x", std::process::id()));
+        let text: String = (0..40).map(|i| format!("(def zz-{} {})\n", i, i)).collect();
+        std::fs::write(&p, &text).unwrap();
+        let file = std::fs::File::open(&p).unwrap();
+        let mut e = Engine::new();
+        let region = e.objects.str_make(64);
+        let after = e.objects.str_make(64);
+        let before = e.objects.bytes_of(after);
+        let b = e.objects.buf_writable(region, 0, 0);
+        let bcell = e.objects.spair(b, NIL);
+        crate::base::set(&mut e.objects, e.base, crate::base::BUFFER, bcell);
+        let fd = e.objects.int(file.as_raw_fd() as i64);
+        let fcell = e.objects.spair(fd, NIL);
+        crate::base::set(&mut e.objects, e.base, crate::base::FILEIN, fcell);
+        let mut n = 0;
+        while let Some(form) = e.read_form().expect("read") {
+            assert!(e.objects.is_pair(form), "form {} is a list", n);
+            n += 1;
+        }
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(n, 40);
+        assert_eq!(e.objects.bytes_of(after), before);
     }
 }

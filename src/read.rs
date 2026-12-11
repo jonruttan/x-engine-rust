@@ -43,6 +43,40 @@ impl Objects {
         }
     }
 
+    /// The bytes a buffer's region holds: the run its string owns, less the
+    /// NUL. `None` for a string viewing bytes it does not own, whose extent
+    /// nothing records.
+    fn buf_room(&self, b: Obj) -> Option<u64> {
+        let text = self.buf_text(b);
+        if !self.has_attr(text, crate::objects::ATTR_OWN) {
+            return None;
+        }
+        let n = self.heap.run_bytes(self.str_bytes(text))?;
+        Some((n as u64).saturating_sub(1))
+    }
+
+    /// Move the unread remainder to the region's front, as the reference's
+    /// `buf retain` does: what was read is gone, and the region has its
+    /// room back. Only between forms, where no reader holds an offset into
+    /// the region.
+    pub(crate) fn buf_compact(&mut self, b: Obj) {
+        let c = self.buf_cursor(b);
+        if c == 0 || self.buf_ro(b) {
+            return;
+        }
+        let w = self.buf_write(b);
+        let text = self.buf_text(b);
+        let at = self.str_bytes(text);
+        for i in c..w {
+            let v = self.heap.byte(at.plus(i));
+            self.heap.set_byte(at.plus(i - c), v);
+        }
+        self.set_buf_retain(b, 0);
+        self.set_buf_cursor(b, 0);
+        self.set_buf_write(b, w - c);
+        self.buf_line_shift(b, c);
+    }
+
     /// One byte from the stream on top of `filein`, appended at the write
     /// mark — the extension path of the reference's `x_type_buffer_read`,
     /// with its EOF latch: end of input flips the filein head to the fd's
@@ -68,6 +102,18 @@ impl Objects {
             return false;
         }
         let fd = self.as_int(fd_obj);
+        // A file's region is the string its loader made, and the next byte
+        // goes past its end once the write mark reaches it. Nothing is read
+        // then: the form being read is longer than its region, and ends
+        // there. Compaction between forms (`buf_compact`) is what keeps a
+        // file of many forms inside one region.
+        if fd != 0 {
+            if let Some(room) = self.buf_room(b) {
+                if self.buf_write(b) >= room {
+                    return false;
+                }
+            }
+        }
         let byte = if fd == 0 {
             let Some(input) = self.input.as_mut() else {
                 return false;
@@ -93,21 +139,11 @@ impl Objects {
             // The region is full: compact the unread remainder to the front,
             // as `buf retain` does, and give up only when a single span
             // fills the whole region.
-            let c = self.buf_cursor(b);
-            if c == 0 {
+            if self.buf_cursor(b) == 0 {
                 return false;
             }
-            let text = self.buf_text(b);
-            let at = self.str_bytes(text);
-            for i in c..w {
-                let v = self.heap.byte(at.plus(i));
-                self.heap.set_byte(at.plus(i - c), v);
-            }
-            self.set_buf_retain(b, 0);
-            self.set_buf_cursor(b, 0);
-            self.buf_line_shift(b, c);
-            w -= c;
-            self.set_buf_write(b, w);
+            self.buf_compact(b);
+            w = self.buf_write(b);
         }
         let text = self.buf_text(b);
         self.heap.set_byte(self.str_bytes(text).plus(w), byte);
