@@ -42,24 +42,10 @@ impl Engine {
     /// long-running session to the region's size.
     pub fn compact_input(&mut self) {
         let b = self.current_buffer();
-        if b.is_nil() || self.objects.buf_ro(b) {
+        if b.is_nil() {
             return;
         }
-        let c = self.objects.buf_cursor(b);
-        if c == 0 {
-            return;
-        }
-        let w = self.objects.buf_write(b);
-        let text = self.objects.buf_text(b);
-        let at = self.objects.str_bytes(text);
-        for i in c..w {
-            let v = self.objects.heap.byte(at.plus(i));
-            self.objects.heap.set_byte(at.plus(i - c), v);
-        }
-        self.objects.set_buf_retain(b, 0);
-        self.objects.set_buf_cursor(b, 0);
-        self.objects.set_buf_write(b, w - c);
-        self.objects.buf_line_shift(b, c);
+        self.objects.buf_compact(b);
     }
 
     pub fn set_input(&mut self, src: &str) {

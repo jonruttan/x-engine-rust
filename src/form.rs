@@ -42,7 +42,18 @@ impl Engine {
         if b.is_nil() {
             return Ok(None);
         }
-        self.read_form_in(b)
+        // Between forms the region is compacted, as the reference retains per
+        // token: a file loads through a fixed region, and without this one
+        // longer than the region reads past its end. Not inside a read, as a
+        // handler's `(io read)` is: the outer reader holds offsets into the
+        // region.
+        if self.forms_reading == 0 {
+            self.objects.buf_compact(b);
+        }
+        self.forms_reading += 1;
+        let got = self.read_form_in(b);
+        self.forms_reading -= 1;
+        got
     }
 
     /// One byte from the current source.
@@ -334,7 +345,9 @@ impl Engine {
     /// This is `tok read`, and it is what a reader macro calls to read the form
     /// it prefixes: `%lit-read` answers `(lit X)` by reading X through here.
     pub fn read_form_at(&mut self, buf: Obj) -> Result<Obj, Cond> {
-        let form = self.read_form_in(buf)?;
-        Ok(form.unwrap_or(NIL))
+        self.forms_reading += 1;
+        let form = self.read_form_in(buf);
+        self.forms_reading -= 1;
+        Ok(form?.unwrap_or(NIL))
     }
 }
