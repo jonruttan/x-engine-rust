@@ -554,6 +554,11 @@ impl Objects {
             for i in 0..n as u64 {
                 self.set_data(o, i, NIL.word());
             }
+            // The meta words start at zero, as a fresh allocation's do: a
+            // reused cell must not carry the source stamp of the form it was.
+            for i in 0..meta as u64 {
+                self.set_meta_i(o, i, 0);
+            }
             self.heap_chain = o;
             return o;
         }
