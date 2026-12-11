@@ -793,6 +793,23 @@ mod tests {
         assert!(bound);
     }
 
+    /// A reused cell starts with no source stamp: the pair `pair` makes at
+    /// run time answers no line, though its cell last held a read form.
+    #[test]
+    fn a_reused_cell_carries_no_stamp() {
+        let mut e = Engine::new();
+        e.arm_source_meta();
+        let stamped = e.objects.pair(NIL, NIL);
+        e.objects.stamp_meta(stamped, 35, 0);
+        e.collect();
+        let fresh = e.objects.pair(NIL, NIL);
+        assert_eq!(fresh, stamped, "the freed cell is the one reused");
+        assert_eq!(
+            (e.objects.meta_i(fresh, 0), e.objects.meta_i(fresh, 1)),
+            (0, 0)
+        );
+    }
+
     /// A spine quoted while a child runs evaluates in the host's environment,
     /// as the tokenizer evaluates a child's handlers against its caller's, and
     /// in the child's own.
