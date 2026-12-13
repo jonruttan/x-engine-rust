@@ -1146,12 +1146,13 @@ impl Engine {
     /// already-computed argument list does not evaluate them a second time. For
     /// a symbol value the difference is a live unbound-name error, not a nuance.
     ///
-    /// The head is the engine's own base's `lit`, whichever base is running:
-    /// the spine may be evaluated in another base's environment, as the
-    /// tokenizer runs a child's handlers against the caller's. The engine's
-    /// base binds that symbol itself, and a made base finds it by spelling.
+    /// The head is the `lit` operative itself, not a name for it. The spine
+    /// may be evaluated in another base's environment, as the tokenizer runs
+    /// a handler against its caller's, and a base that interns its own names
+    /// binds `lit` under its own symbol: a head looked up by name found the
+    /// operative in one of the two bases and was unbound in the other.
     pub fn quote_values(&mut self, vals: &[Obj]) -> Obj {
-        let lit = self.objects.sym_shared(crate::vocabulary::LIT);
+        let lit = self.lit_prim;
         let mut out = NIL;
         for &v in vals.iter().rev() {
             let inner = self.objects.pair(v, NIL);

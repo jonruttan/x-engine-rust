@@ -37,6 +37,9 @@ pub struct Engine {
     /// so it is born knowing the machine — what it does NOT get is the host's
     /// definitions.
     pub(crate) prim_bindings: Vec<(Obj, Obj)>,
+    /// The `lit` operative itself, the head `quote_values` wraps a value
+    /// with. Kept alive by `prim_bindings`.
+    pub(crate) lit_prim: Obj,
     /// The input stream. The engine owns it because the PROGRAM arrives on it:
     /// what `io read-char` should answer is whatever is left after the form being
     /// evaluated, which a reader living in main could not be asked.
@@ -167,6 +170,7 @@ impl Engine {
             base: NIL,
             coord_prims: Vec::new(),
             prim_bindings: Vec::new(),
+            lit_prim: NIL,
 
             files: Vec::new(),
             live_file: 0,
@@ -212,6 +216,9 @@ impl Engine {
             if let Some(name) = def.bare {
                 let sym = e.objects.sym_shared(name);
                 e.prim_bindings.push((sym, obj));
+                if name == crate::vocabulary::LIT {
+                    e.lit_prim = obj;
+                }
             }
             if let Some((ns, m)) = def.coord {
                 // Namespace and method names too: the catalogue is walked with
@@ -831,5 +838,30 @@ mod tests {
         });
         let x = e.in_base(b, |e| e.objects.sym("x"));
         assert_eq!((in_host, in_child), (x, x));
+    }
+
+    /// A spine quoted while a token base runs evaluates in a made base's
+    /// environment, as `tok read-str` runs a made base's handlers in the
+    /// token base against the made base's environment.
+    #[test]
+    fn a_spine_quoted_in_a_token_base_evaluates_in_a_child() {
+        let mut e = Engine::new();
+        let b = e.make_base();
+        let child_env = e.base_env(b);
+        let make_tok = e
+            .eval_str(&format!(
+                "{}\n(%coord (lit base) (lit make-tok))",
+                crate::testkit::CATALOGUE
+            ))
+            .unwrap();
+        let env = e.root_env();
+        let tb = e.call_with_values(make_tok, &[], env).unwrap();
+        let x = e.in_base(b, |e| e.objects.sym("x"));
+        let got = e.in_base(tb, |e| {
+            let spine = e.quote_values(&[x]);
+            let q = e.objects.first(spine);
+            e.eval(q, child_env)
+        });
+        assert_eq!(got.ok(), Some(x));
     }
 }
