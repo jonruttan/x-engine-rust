@@ -147,7 +147,11 @@ impl Engine {
             let at = self.objects.buf_cursor(b);
             if at > start {
                 // Offer the position: a view with the candidate as last char.
-                let view = self.objects.buf(text, at + 1);
+                // A view ends at the buffer's write mark, read here because
+                // a peek may refill: past it a region holds stale bytes, and
+                // a NUL scan per view walks the whole text per byte.
+                let end = self.objects.buf_write(b);
+                let view = self.objects.buf_to(text, at + 1, end);
                 self.objects.set_buf_retain(view, at);
                 let vmark = self.root_mark();
                 self.root_push(view);
@@ -277,7 +281,8 @@ impl Engine {
         // prefetched the source to a line boundary, so the view holds every
         // byte a token on this line can claim.
         let env = self.root_env();
-        let cbuf = self.objects.buf(text, at);
+        let end = self.objects.buf_write(b);
+        let cbuf = self.objects.buf_to(text, at, end);
         self.root_push(cbuf);
         let (ty, claim, label) = match analyse(self, &types, cbuf, env) {
             Ok(Some(w)) => w,

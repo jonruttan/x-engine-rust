@@ -668,12 +668,17 @@ fn int_read(a_: &mut Objects, a: &[Obj]) -> Result<Obj, Cond> {
     if end <= start {
         return Ok(NIL);
     }
-    let text = a_.buf_text(b);
-    let bytes = a_.bytes_of(text);
+    let at = a_.str_bytes(a_.buf_text(b));
     // Greedy over BUFFERED text only: the region past the write mark is
     // capacity, and under stdin refill it holds stale bytes from earlier fills.
-    let stop = (a_.buf_write(b) as usize).min(bytes.len());
-    let raw = &bytes[(start as usize).min(stop)..stop];
+    // A NUL is a byte, so the run is read from the heap up to the write mark,
+    // and only as far as a numeral's bytes go.
+    let stop = a_.buf_write(b);
+    let raw: Vec<u8> = (start.min(stop)..stop)
+        .map(|i| a_.heap.byte(at.plus(i)))
+        .take_while(|c| c.is_ascii_hexdigit() || matches!(c, b'x' | b'X' | b'+' | b'-'))
+        .collect();
+    let raw = &raw[..];
     let (sign, body) = match raw.first() {
         Some(b'-') => (-1i64, &raw[1..]),
         Some(b'+') => (1, &raw[1..]),
