@@ -451,8 +451,11 @@ impl Engine {
                     self.collect();
                 }
             }
+            // The ceiling is on objects LIVE now, as the reference's count
+            // rises in x_obj_alloc and falls in x_obj_free: a program that
+            // collects as it goes stays under it however much it has made.
             if let Some(limit) = self.alloc_limit {
-                if self.objects.alloc_count() > limit {
+                if self.objects.live >= limit {
                     break Err(Cond::AllocLimit);
                 }
             }
