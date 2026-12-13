@@ -300,6 +300,30 @@ mod tests {
         );
     }
 
+    /// The ceiling counts objects live NOW, as the reference's count falls
+    /// in x_obj_free: rounds that each collect what they made stay under
+    /// it, though together they make many times the ceiling.
+    #[test]
+    fn the_allocation_ceiling_counts_live_objects() {
+        let mut e = crate::engine::Engine::new();
+        e.eval_str(
+            "(def burn (fn (self n) (match ((= n 0) 1) (#t (%seq (pair n n) (self (- n 1)))))))",
+        )
+        .unwrap();
+        e.eval_str("(heap-collect)").unwrap();
+        let limit = e.objects.live + 200_000;
+        e.eval_str(&format!("(alloc-limit! {})", limit)).unwrap();
+        for _ in 0..20 {
+            let r = e.eval_str("(burn 5000)");
+            assert!(r.is_ok(), "a round stays under the ceiling: {:?}", r.err());
+            e.eval_str("(heap-collect)").unwrap();
+        }
+        assert!(
+            e.objects.alloc_count() > limit,
+            "the rounds made more than the ceiling"
+        );
+    }
+
     /// PREPEND, and the cases read the head to check it — appending would pass a
     /// test that only counted.
     #[test]
