@@ -77,6 +77,9 @@ pub struct Engine {
     /// Evaluations on the Rust stack RIGHT NOW: the top-of-stack owner check
     /// for the root stack, which a load must not be able to fool.
     pub(crate) active_evals: u32,
+    /// Form reads in progress on the Rust stack: a buffer is compacted only
+    /// when none is, since a reader holds offsets into its region.
+    pub(crate) forms_reading: u32,
     /// Bases displaced by `in_base`, still live while their children run.
     pub(crate) base_stack: Vec<Obj>,
     /// How many `guard` bodies are on the stack.
@@ -172,6 +175,7 @@ impl Engine {
             env_roots: Vec::new(),
             in_gc: false,
             active_evals: 0,
+            forms_reading: 0,
             base_stack: Vec::new(),
 
             gc_stress: std::env::var("X_GC_STRESS")
