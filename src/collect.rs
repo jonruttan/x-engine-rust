@@ -316,7 +316,13 @@ impl Objects {
                 } else {
                     self.set_flags_word(at, FREED);
                 }
-                self.free.entry((n << 8) | meta).or_default().push(at);
+                // The free list is threaded through the freed object's own
+                // heap link word, which nothing reads once it is off the chain.
+                let rest = std::mem::replace(
+                    self.free.entry((n << 8) | meta).or_insert(crate::obj::NIL),
+                    at,
+                );
+                self.set_chain_next(at, rest);
                 freed += 1;
             }
             at = next;
@@ -338,14 +344,29 @@ impl Objects {
         if self.poison_freed {
             return None;
         }
-        self.free
-            .get_mut(&(((n as u64) << 8) | meta as u64))
-            .and_then(|v| v.pop())
+        let key = ((n as u64) << 8) | meta as u64;
+        let o = *self.free.get(&key)?;
+        if o.is_nil() {
+            return None;
+        }
+        let rest = self.chain_next(o);
+        self.free.insert(key, rest);
+        Some(o)
+    }
+
+    /// The objects on one size's free list, newest first.
+    pub(crate) fn free_list(&self, mut at: Obj) -> Vec<Obj> {
+        let mut out = Vec::new();
+        while !at.is_nil() {
+            out.push(at);
+            at = self.chain_next(at);
+        }
+        out
     }
 
     /// How many objects are on the free list.
     pub fn free_count(&self) -> usize {
-        self.free.values().map(|v| v.len()).sum()
+        self.free.values().map(|&o| self.free_list(o).len()).sum()
     }
 }
 
@@ -533,8 +554,8 @@ impl crate::engine::Engine {
             }
             self.objects.mark(&mut stack);
             let mut victims = Vec::new();
-            for bucket in self.objects.free.values() {
-                for &o in bucket {
+            for &head in self.objects.free.values() {
+                for o in self.objects.free_list(head) {
                     if self.objects.is_marked(o) {
                         victims.push(o);
                     }
@@ -674,6 +695,28 @@ mod tests {
         e.collect();
         let v = e.eval_str("(held)").unwrap();
         assert_eq!(e.objects.as_int(v), 7);
+    }
+
+    /// Every object a sweep frees is handed back once, and only once, before
+    /// its size's list runs dry.
+    #[test]
+    fn a_swept_object_is_handed_back_once() {
+        let mut e = Engine::new();
+        e.eval_str("(def f (fn (self n) (+ n 1))) (f 1) (f 2) (f 3)").unwrap();
+        e.collect();
+        let before = e.objects.free_count();
+        assert!(before > 0);
+        let keys: Vec<u64> = e.objects.free.keys().copied().collect();
+        let mut seen = std::collections::HashSet::new();
+        for k in keys {
+            let (n, meta) = ((k >> 8) as usize, (k & 0xff) as usize);
+            while let Some(o) = e.objects.take_free(n, meta) {
+                assert!(e.objects.is_freed(o));
+                assert!(seen.insert(o.word().raw()));
+            }
+        }
+        assert_eq!(seen.len(), before);
+        assert_eq!(e.objects.free_count(), 0);
     }
 
     /// A process that calls forever must not grow forever: the LIVE COUNT

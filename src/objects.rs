@@ -330,7 +330,11 @@ pub struct Objects {
     /// Keyed by exact size because the collector is NON-MOVING: a reclaimed
     /// object's words stay where they are, so they can only serve an allocation
     /// that fits them exactly.
-    pub(crate) free: HashMap<u64, Vec<Obj>>,
+    ///
+    /// Each value is the newest freed object of that size; the rest follow
+    /// through each one's heap link word, so the list costs no memory beyond
+    /// the freed objects themselves.
+    pub(crate) free: HashMap<u64, Obj>,
     /// Overwrite a swept object's flags, so a later read of it traps. Debug only.
     /// Objects on the heap chain right now, as against `heap count`, which is
     /// every object ever allocated and only ever rises.
