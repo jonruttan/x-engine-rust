@@ -702,7 +702,8 @@ mod tests {
     #[test]
     fn a_swept_object_is_handed_back_once() {
         let mut e = Engine::new();
-        e.eval_str("(def f (fn (self n) (+ n 1))) (f 1) (f 2) (f 3)").unwrap();
+        e.eval_str("(def f (fn (self n) (+ n 1))) (f 1) (f 2) (f 3)")
+            .unwrap();
         e.collect();
         let before = e.objects.free_count();
         assert!(before > 0);
