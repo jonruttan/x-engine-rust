@@ -621,7 +621,8 @@ impl Engine {
         let base_real = self.jit_real(self.base);
         // The C prim layout: the spine's head is SELF, the arguments follow —
         // the emitted prologue skips one cell before its first argument.
-        let spine = self.objects.pair(callee, args);
+        let depth = self.foreign_spine_take(callee, args);
+        let spine = self.foreign_spines[depth];
         let args_real = self.jit_real(spine);
         // The code evaluates its arguments through jit_eval_arg, which must
         // resolve them where the CALL stands — the reference's x_eval_arg
@@ -630,7 +631,35 @@ impl Engine {
         let prev_env = self.jit_env.replace(env);
         let out = self.enter_foreign(|| x_engine_foreign::call_ints(f, &[base_real, args_real]));
         self.jit_env = prev_env;
+        self.foreign_spine_give(depth);
         Ok(self.jit_obj(out?))
+    }
+
+    /// The `(callee . args)` cell for the next depth of foreign application,
+    /// filled, answering its depth. The reference builds this cell on the C
+    /// stack; here one cell per depth is made once and refilled, so a call
+    /// into emitted code allocates nothing.
+    fn foreign_spine_take(&mut self, callee: Obj, args: Obj) -> usize {
+        let depth = self.foreign_depth;
+        if depth == self.foreign_spines.len() {
+            let cell = self.objects.pair(callee, args);
+            self.foreign_spines.push(cell);
+        } else {
+            let cell = self.foreign_spines[depth];
+            self.objects.set_data(cell, 0, callee.word());
+            self.objects.set_data(cell, 1, args.word());
+        }
+        self.foreign_depth = depth + 1;
+        depth
+    }
+
+    /// Release the cell [`Engine::foreign_spine_take`] filled at `depth`,
+    /// dropping what it held so a finished call keeps nothing live.
+    fn foreign_spine_give(&mut self, depth: usize) {
+        let cell = self.foreign_spines[depth];
+        self.objects.set_data(cell, 0, NIL.word());
+        self.objects.set_data(cell, 1, NIL.word());
+        self.foreign_depth = depth;
     }
 
     /// Applying a wrapper: evaluate the arguments, then hand the VALUES to the
@@ -753,14 +782,13 @@ impl Engine {
     /// already in the form the callee is called with: the slot's engine
     /// routine calls it as it stands, as `x_callable_apply` calls a primitive.
     fn slot_apply(&mut self, callee: Obj, spine: Obj, env: EnvId) -> EvalResult {
-        let mark = self.root_mark();
-        let call = self.objects.pair(callee, spine);
-        self.root_push(call);
+        let depth = self.foreign_spine_take(callee, spine);
+        let call = self.foreign_spines[depth];
         let mut run = [self.jit_real(call)];
         let prev_env = self.jit_env.replace(env);
         let out = self.slot_call(crate::slots::CALLABLE_APPLY, &mut run);
         self.jit_env = prev_env;
-        self.root_truncate(mark);
+        self.foreign_spine_give(depth);
         Ok(self.jit_obj(out?))
     }
 

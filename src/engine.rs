@@ -112,6 +112,12 @@ pub struct Engine {
     /// The environment of the foreign application in flight, for
     /// `jit_eval_arg` — the reference's "base's live env" spelled explicitly.
     pub(crate) jit_env: Option<crate::obj::EnvId>,
+    /// One `(callee . args)` cell per depth of foreign application, reused
+    /// call after call: the reference builds this cell on the C stack, so a
+    /// call to emitted code allocates nothing. Rooted while in use.
+    pub(crate) foreign_spines: Vec<Obj>,
+    /// How many foreign applications are in flight.
+    pub(crate) foreign_depth: usize,
     /// Every capture's snapshot, keyed by continuation id. Purged when the
     /// continuation object itself is swept.
     pub(crate) cont_snapshots: std::collections::HashMap<u64, crate::eval::ContSnapshot>,
@@ -195,6 +201,8 @@ impl Engine {
             control: Vec::new(),
             next_frame: 1,
             jit_env: None,
+            foreign_spines: Vec::new(),
+            foreign_depth: 0,
             cont_snapshots: std::collections::HashMap::new(),
             base_syms: HashMap::new(),
             alloc_limit: None,

@@ -419,6 +419,7 @@ impl crate::engine::Engine {
         // The evaluator's live values.
         r.extend(self.base_stack.iter().copied());
         r.extend(self.roots.iter().copied());
+        r.extend(self.foreign_spines.iter().copied());
 
         // The library's OWN roots — `heap mark-root!`. Named explicitly, as
         // the reference's third mark pass names them, so the guarantee the
