@@ -565,6 +565,91 @@ impl Engine {
         }
     }
 
+    /// Apply an evaluated operator to its raw arguments, through the base's
+    /// callable-call slot. `None` when the operator is not callable.
+    ///
+    /// While the slot holds the engine's own door this is [`Engine::combine`]
+    /// and nothing else. A routine a language stored there is handed the call
+    /// as the reference's `x_type_list_eval` lays it out (x-lang's
+    /// lib/x/type/bounded-base.x reads it): `(HANDLER . (operator . args))`,
+    /// the handler being the one the operator's type registers, and the
+    /// second pair untyped, which tells it from a list. The base's
+    /// environment pair names the environment the call stands in, which is
+    /// how the routine knows whose call it is.
+    pub(crate) fn call(&mut self, callee: Obj, args: Obj, env: EnvId) -> Option<EvalResult> {
+        if self.slot_replaced(crate::slots::CALLABLE_CALL).is_none() {
+            return self.combine(callee, args, env);
+        }
+        let ty = self.objects.obj_type(callee);
+        let mut hook = NIL;
+        if !ty.is_nil() {
+            hook = self
+                .objects
+                .type_handler(ty, crate::vocabulary::Family::Call);
+        }
+        if hook.is_nil() {
+            if !self.objects.is_foreign(callee) {
+                return None;
+            }
+            hook = self.objects.callable_call_handler;
+        }
+        let depth = self.call_cells_take(hook, callee, args);
+        let pair = crate::base::env_pair(&self.objects, self.base);
+        let prev_base_env = self.objects.data(pair, 0);
+        self.objects.set_data(pair, 0, env.obj().word());
+        let prev_env = self.jit_env.replace(env);
+        let mut run = [self.jit_real(self.call_cells[depth].0)];
+        let out = self.slot_call(crate::slots::CALLABLE_CALL, &mut run);
+        self.jit_env = prev_env;
+        self.objects.set_data(pair, 0, prev_base_env);
+        self.call_cells_give(depth);
+        Some(out.map(|w| self.jit_obj(w)))
+    }
+
+    /// The cells of a call handed to a stored callable-call routine, one pair
+    /// of them per depth, made once and refilled: the reference builds both on
+    /// the C stack.
+    fn call_cells_take(&mut self, hook: Obj, callee: Obj, args: Obj) -> usize {
+        let depth = self.call_depth;
+        if depth == self.call_cells.len() {
+            let operands = self.objects.spair(NIL, NIL);
+            self.objects.set_type_word(operands, NIL);
+            let call = self.objects.spair(NIL, operands);
+            self.objects.set_type_word(call, NIL);
+            self.call_cells.push((call, operands));
+        }
+        let (call, operands) = self.call_cells[depth];
+        self.objects.set_data(call, 0, hook.word());
+        self.objects.set_data(operands, 0, callee.word());
+        self.objects.set_data(operands, 1, args.word());
+        self.call_depth = depth + 1;
+        depth
+    }
+
+    /// Release the cells [`Engine::call_cells_take`] filled at `depth`.
+    fn call_cells_give(&mut self, depth: usize) {
+        let (call, operands) = self.call_cells[depth];
+        self.objects.set_data(call, 0, NIL.word());
+        self.objects.set_data(operands, 0, NIL.word());
+        self.objects.set_data(operands, 1, NIL.word());
+        self.call_depth = depth;
+    }
+
+    /// The engine's own callable-call over `(head . rest)`. An untyped `rest`
+    /// is the `(operator . args)` cell [`Engine::call`] made, and `head` the
+    /// handler to run for it; its tail stays parked for the trampoline that
+    /// made the call. Any other call is a combiner and its argument forms.
+    pub(crate) fn callable_call_own(&mut self, call: Obj, env: EnvId) -> EvalResult {
+        let head = self.objects.first(call);
+        let rest = self.objects.rest(call);
+        if self.objects.is_spair(rest) && self.objects.type_of_word(rest).is_nil() {
+            let callee = self.objects.first(rest);
+            let args = self.objects.rest(rest);
+            return self.run_handler(head, callee, args, env);
+        }
+        self.eval_call(head, rest, env)
+    }
+
     /// Apply a callee to an UNEVALUATED argument spine. `None` when the callee is
     /// not a combiner at all — the caller decides whether that is data or an
     /// error, because those two answers differ by context.
@@ -593,10 +678,16 @@ impl Engine {
         if hook.is_nil() {
             return None;
         }
+        Some(self.run_handler(hook, callee, args, env))
+    }
+
+    /// Run `hook`, the call handler an operator's type registers, for
+    /// `(callee . args)`. The handler's tail stays parked.
+    fn run_handler(&mut self, hook: Obj, callee: Obj, args: Obj, env: EnvId) -> EvalResult {
         if self.objects.is_prim(hook) {
             let idx = self.objects.prim_idx(hook);
             if let Some(def) = self.prims.get(idx).copied() {
-                return Some((def.f)(self, callee, args, env));
+                return (def.f)(self, callee, args, env);
             }
         }
         // A LIBRARY handler is an OPERATIVE taking `(obj . args)`: the
@@ -608,8 +699,8 @@ impl Engine {
         // captured inside a method could not be resumed.
         let spine = self.objects.pair(callee, args);
         match self.combine(hook, spine, env) {
-            Some(r) => Some(r),
-            None => Some(Ok(hook)),
+            Some(r) => r,
+            None => Ok(hook),
         }
     }
 
@@ -1245,6 +1336,47 @@ mod tests {
             .expect("callable-apply");
         let x = e.objects.sym("x");
         assert_eq!(e.jit_obj(out), x);
+    }
+
+    /// A routine stored in the callable-call slot is what calls, and the
+    /// engine's own door back in the slot calls as before.
+    #[test]
+    fn a_stored_callable_call_routine_is_called() {
+        extern "C" fn answers_nil(_base: u64, _run: *mut u64) -> u64 {
+            0
+        }
+        let (mut e, v) = eval_ok("(+ 1 2)");
+        assert_eq!(e.objects.as_int(v), 3);
+        let slots = e.objects.data(e.base, 1).as_obj();
+        let at = crate::slots::CALLABLE_CALL as u64 + 1;
+        let own = e.objects.data(slots, at);
+        let stand_in = answers_nil as *const () as usize as u64;
+        e.objects.set_data(slots, at, crate::obj::Word(stand_in));
+        assert!(e.eval_str("(+ 1 2)").unwrap().is_nil());
+        e.objects.set_data(slots, at, own);
+        let v = e.eval_str("(+ 1 2)").unwrap();
+        assert_eq!(e.objects.as_int(v), 3);
+    }
+
+    /// The engine's own routine runs the handler it is handed for an untyped
+    /// operand cell, and leaves the tail parked: settled there, a loop in a
+    /// base whose slot is replaced would nest a call per turn.
+    #[test]
+    fn the_engines_callable_call_runs_a_handler_and_parks_its_tail() {
+        let (mut e, f) = eval_ok("(fn (self n) (+ n 1))");
+        let args = e.eval_str("(lit (41))").unwrap();
+        let env = e.root_env();
+        let hook = e.objects.callable_call_handler;
+        let depth = e.call_cells_take(hook, f, args);
+        let call = e.call_cells[depth].0;
+        let parked = e.callable_call_own(call, env);
+        assert!(!e
+            .objects
+            .first(e.objects.state_nodes[crate::base::SN_TCO_EXPR])
+            .is_nil());
+        let v = e.settle(parked, env).unwrap();
+        e.call_cells_give(depth);
+        assert_eq!(e.objects.as_int(v), 42);
     }
 
     #[test]

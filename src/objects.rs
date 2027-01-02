@@ -365,6 +365,8 @@ pub struct Objects {
     pub(crate) callable_call_handler: Obj,
     /// The LIST type's call handler — indexing and slicing.
     pub(crate) list_call_handler: Obj,
+    /// The STRING type's call handler — a byte, or a run of them.
+    pub(crate) str_call_handler: Obj,
     /// The one "BASE" label atom every base's type word carries.
     pub(crate) base_label_atom: Obj,
     /// The instruction-table indexes of the four callable ENTRIES —
@@ -483,6 +485,7 @@ impl Objects {
             eval_handlers: [crate::obj::NIL; 2],
             callable_call_handler: crate::obj::NIL,
             list_call_handler: crate::obj::NIL,
+            str_call_handler: crate::obj::NIL,
             base_label_atom: crate::obj::NIL,
             entry_words: [crate::obj::Word(0); 4],
         };
@@ -799,6 +802,10 @@ impl Objects {
             let h = self.eval_handlers[1];
             self.type_set_handler(t, crate::vocabulary::Family::Eval, h);
             let c = self.list_call_handler;
+            self.type_set_handler(t, crate::vocabulary::Family::Call, c);
+        }
+        if key == FLAG_STR {
+            let c = self.str_call_handler;
             self.type_set_handler(t, crate::vocabulary::Family::Call, c);
         }
         for (cf, _) in CALL_HANDLER_KINDS {
