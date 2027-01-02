@@ -46,7 +46,7 @@ impl Objects {
     /// The bytes a buffer's region holds: the run its string owns, less the
     /// NUL. `None` for a string viewing bytes it does not own, whose extent
     /// nothing records.
-    fn buf_room(&self, b: Obj) -> Option<u64> {
+    pub(crate) fn buf_room(&self, b: Obj) -> Option<u64> {
         let text = self.buf_text(b);
         if !self.has_attr(text, crate::objects::ATTR_OWN) {
             return None;
@@ -61,20 +61,26 @@ impl Objects {
     /// the region.
     pub(crate) fn buf_compact(&mut self, b: Obj) {
         let c = self.buf_cursor(b);
-        if c == 0 || self.buf_ro(b) {
+        self.buf_compact_from(b, c);
+    }
+
+    /// Move the bytes from `keep` on to the region's front, marks and all.
+    fn buf_compact_from(&mut self, b: Obj, keep: u64) {
+        if keep == 0 || self.buf_ro(b) {
             return;
         }
+        let c = self.buf_cursor(b);
         let w = self.buf_write(b);
         let text = self.buf_text(b);
         let at = self.str_bytes(text);
-        for i in c..w {
+        for i in keep..w {
             let v = self.heap.byte(at.plus(i));
-            self.heap.set_byte(at.plus(i - c), v);
+            self.heap.set_byte(at.plus(i - keep), v);
         }
         self.set_buf_retain(b, 0);
-        self.set_buf_cursor(b, 0);
-        self.set_buf_write(b, w - c);
-        self.buf_line_shift(b, c);
+        self.set_buf_cursor(b, c.saturating_sub(keep));
+        self.set_buf_write(b, w.saturating_sub(keep));
+        self.buf_line_shift(b, keep);
     }
 
     /// One byte from the stream on top of `filein`, appended at the write
@@ -85,7 +91,7 @@ impl Objects {
     /// stays recoverable. Fd 0 is the engine's own input stream, which
     /// tests inject; any other fd is read from the descriptor, as an
     /// include in x-lang pushes it. Answers whether a byte arrived.
-    fn buf_refill(&mut self, b: Obj) -> bool {
+    pub(crate) fn buf_refill(&mut self, b: Obj) -> bool {
         if self.buf_ro(b) {
             return false;
         }
@@ -107,12 +113,9 @@ impl Objects {
         // then: the form being read is longer than its region, and ends
         // there. Compaction between forms (`buf_compact`) is what keeps a
         // file of many forms inside one region.
-        if fd != 0 {
-            if let Some(room) = self.buf_room(b) {
-                if self.buf_write(b) >= room {
-                    return false;
-                }
-            }
+        let room = self.buf_room(b);
+        if fd != 0 && room.is_some_and(|room| self.buf_write(b) >= room) {
+            return false;
         }
         let byte = if fd == 0 {
             let Some(input) = self.input.as_mut() else {
@@ -135,14 +138,15 @@ impl Objects {
             return false;
         };
         let mut w = self.buf_write(b);
-        if fd == 0 && w >= self.input_cap {
-            // The region is full: compact the unread remainder to the front,
-            // as `buf retain` does, and give up only when a single span
-            // fills the whole region.
-            if self.buf_cursor(b) == 0 {
+        if fd == 0 && w >= room.unwrap_or(self.input_cap) {
+            // The region is full: what was read before the token in hand
+            // makes room, and a single token that fills the whole region
+            // ends there.
+            let keep = self.buf_retain(b).min(self.buf_cursor(b));
+            if keep == 0 {
                 return false;
             }
-            self.buf_compact(b);
+            self.buf_compact_from(b, keep);
             w = self.buf_write(b);
         }
         let text = self.buf_text(b);
@@ -171,30 +175,6 @@ impl Objects {
         (start..end).map(|i| self.heap.byte(at.plus(i))).collect()
     }
 
-    /// Refill an interactive source until its region holds a newline at or
-    /// past the read mark, or the stream ends. A no-op for a read-only view.
-    pub(crate) fn buf_prefetch_line(&mut self, b: Obj) {
-        if self.buf_ro(b) {
-            return;
-        }
-        loop {
-            let c = self.buf_cursor(b);
-            let w = self.buf_write(b);
-            let text = self.buf_text(b);
-            let at = self.str_bytes(text);
-            let mut seen = false;
-            for i in c..w {
-                if self.heap.byte(at.plus(i)) == b'\n' {
-                    seen = true;
-                    break;
-                }
-            }
-            if seen || !self.buf_refill(b) {
-                return;
-            }
-        }
-    }
-
     pub(crate) fn buf_skip_blanks(&mut self, b: Obj) {
         loop {
             match self.buf_peek(b) {
@@ -208,37 +188,6 @@ impl Objects {
                 }
                 _ => return,
             }
-        }
-    }
-
-    /// One form of BUILT-IN syntax, EXCEPT a list.
-    ///
-    /// Lists are the form reader's, not this one's, because every element is a
-    /// position where a macro may begin — `(def q 'str)` is the ordinary case —
-    /// and a list read here would read its elements with no macro in the loop.
-    ///
-    /// It does NOT skip blanks: the caller has already done that, and may have
-    /// offered the position to a macro first.
-    /// The non-atom builtin cases; `None` means "a list or an atom starts
-    /// here", which the caller reads with its own machinery.
-    pub(crate) fn buf_read_one_builtin_except_atom(&mut self, b: Obj) -> Option<Obj> {
-        let c = self.buf_peek(b)?;
-        match c {
-            b'(' => None,
-            b')' => {
-                self.buf_bump(b);
-                Some(NIL)
-            }
-            b'"' => {
-                self.buf_bump(b);
-                Some(self.buf_read_string(b))
-            }
-            b'#' if self.buf_byte_ahead(b, 1) == Some(b'\\') => {
-                self.buf_bump(b);
-                self.buf_bump(b);
-                Some(self.buf_read_char(b))
-            }
-            _ => None,
         }
     }
 
@@ -467,14 +416,17 @@ impl Objects {
     }
 
     pub(crate) fn buf_read_atom(&mut self, b: Obj) -> Obj {
+        // The retain mark holds the start: a refill that makes room moves it
+        // with the bytes.
         let start = self.buf_cursor(b);
+        self.set_buf_retain(b, start);
         while let Some(c) = self.buf_peek(b) {
             if is_blank(c) || c == b'(' || c == b')' || c == b';' {
                 break;
             }
             self.buf_bump(b);
         }
-        let bytes = self.buf_slice(b, start, self.buf_cursor(b));
+        let bytes = self.buf_slice(b, self.buf_retain(b), self.buf_cursor(b));
         let text = String::from_utf8_lossy(&bytes).to_string();
         if text.is_empty() {
             self.buf_bump(b);

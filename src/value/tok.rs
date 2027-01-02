@@ -76,6 +76,14 @@ impl Objects {
         line
     }
 
+    /// Count the lines up to the cursor, then move the anchor back to `to`:
+    /// the bytes between are about to be replaced, and their lines stay
+    /// counted.
+    pub fn buf_line_rewind(&mut self, b: Obj, to: u64) {
+        self.buf_line(b);
+        self.set_data(b, 4, Word(to));
+    }
+
     /// Slide the line anchor left by `shift` bytes — what a compaction that
     /// discards the region's prefix owes the anchor. Lines in the discarded
     /// prefix were already counted or never will be; the anchor's LINE value

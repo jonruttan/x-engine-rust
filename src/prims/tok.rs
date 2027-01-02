@@ -116,23 +116,34 @@ fn retain(a_: &mut Objects, a: &[Obj]) -> Result<Obj, Cond> {
     Ok(b)
 }
 
-/// `(buf reset b)` — the cursor goes back to the retain mark.
+/// `(buf reset b)` — the buffer is EMPTIED: both cursors go back to the retain
+/// mark, and what was unread is gone.
 fn reset(a_: &mut Objects, a: &[Obj]) -> Result<Obj, Cond> {
     let at = a_.buf_retain(a[0]);
+    a_.buf_line_rewind(a[0], at);
     a_.set_buf_cursor(a[0], at);
+    a_.set_buf_write(a[0], at);
     Ok(a[0])
 }
 
-/// `(buf append b s)` — extend the text being read.
 /// `(buf append b ch)` — ONE CHARACTER, written at the write mark INTO the
 /// region. The region is shared state: writing in place is what makes the byte
-/// visible to every view of it. Writes past the region's capacity are clamped.
+/// visible to every view of it. At the region's end what was read makes room,
+/// and a write with no room left is dropped.
 fn append(a_: &mut Objects, a: &[Obj]) -> Result<Obj, Cond> {
     let b = a[0];
     let text = a_.buf_text(b);
+    // A string viewing bytes it does not own records no extent, so its text
+    // is the bound.
+    let room = match a_.buf_room(b) {
+        Some(n) => n,
+        None => a_.byte_len(text) as u64,
+    };
+    if a_.buf_write(b) >= room {
+        a_.buf_compact(b);
+    }
     let w = a_.buf_write(b);
-    // Clamp at the region's capacity rather than write past it.
-    if (w as usize) < a_.byte_len(text) {
+    if w < room {
         let at = a_.str_bytes(text);
         let ch = a_.as_char(a[1]) as u8;
         a_.heap.set_byte(at.plus(w), ch);
@@ -254,13 +265,13 @@ pub(crate) fn analyse(
             continue;
         }
         let slot = handler(e, ty, Family::Analyse);
-        if slot.is_nil() {
+        if slot.is_nil() || slot == e.objects.builtin_syntax {
             continue;
         }
         for h in handler_list(e, slot) {
             // The captured tail may be nil — lib/x/reader/lit-reader.x ends its
             // list with the engine's own analyser.
-            if h.is_nil() {
+            if h.is_nil() || h == e.objects.builtin_syntax {
                 continue;
             }
             // Score and label cleared per handler, and the label cell put
@@ -273,18 +284,12 @@ pub(crate) fn analyse(
             e.roots[state_slot] = state;
 
             let accepted = loop {
-                let chr = match read(&mut e.objects, &[buf]) {
-                    Ok(v) => v,
-                    Err(c) => {
-                        e.root_truncate(mark);
-                        return Err(c);
-                    }
+                // A source the engine reads from a descriptor gives the next
+                // byte when the buffer is out of them.
+                let chr = match e.objects.buf_next_byte(buf) {
+                    Some(c) => e.objects.char_new(c as u32),
+                    None => break None,
                 };
-                // End of input: break WITHOUT rewinding, so the auto-score below
-                // still sees the span.
-                if chr.is_nil() {
-                    break None;
-                }
                 let next = match e.call_with_values(state, &[buf, score, chr], env) {
                     Ok(v) => v,
                     Err(c) => {
@@ -309,6 +314,10 @@ pub(crate) fn analyse(
             let claim = match accepted {
                 Some(n) if n != 0 => Some(n),
                 Some(_) => None,
+                // A descriptor's end scores nothing, as the reference has it: the
+                // token it cuts short stays unread for the caller. A text's end
+                // claims the token that runs to it.
+                None if !e.objects.buf_ro(buf) => None,
                 None => {
                     let consumed = e
                         .objects
@@ -396,15 +405,11 @@ fn read_str(e: &mut Engine, _base: Obj, a: &[Obj]) -> EvalResult {
     // construction. That keeps `$"…"` interpolation working (a plain host base
     // claims nothing and reads forms) while a registered language wins wherever
     // its analysers claim.
-    // A token base and an interpreter base differ by CONTENTS, not structure. The
-    // engine-reader fallback below stands in for the built-in types the
-    // reference files on every full base's alist, so it applies exactly where
-    // those types would be: a base with a catalogue. A `base make-tok` base has
-    // none, and an input nothing claims yields no tokens there.
-    let falls_back = !crate::base::catalogue_of(&e.objects, a[0]).is_nil();
-    let alist = crate::base::get(&e.objects, a[0], crate::base::TYPE_ALIST);
-    let entries: Vec<Obj> = e.objects.list(alist).collect();
-    let types: Vec<Obj> = entries.iter().map(|&entry| e.objects.rest(entry)).collect();
+    // A token base and an interpreter base differ by CONTENTS, not structure.
+    // `reader_types` says which built-in syntax the base has: none for a
+    // `base make-tok` base, where an input nothing claims yields no tokens.
+    let (types, syntax) = e.reader_types(a[0]);
+    let falls_back = syntax.any();
 
     // The registered types are held in a Rust Vec for the whole drive, and the
     // handlers they carry are x-lang code that can collect.
@@ -516,6 +521,11 @@ fn read_str(e: &mut Engine, _base: Obj, a: &[Obj]) -> EvalResult {
         // Every reader declined: the drive stops, dropping the unterminated
         // tail — the contract `x_prim_token_read_string` states and keeps.
         if token.is_nil() {
+            break;
+        }
+        // The end marker ends the drive, as the reference's read loop ends on
+        // it: a read handler answers it to say that the input stops here.
+        if token == e.token_eof {
             break;
         }
         e.root_push(token);
@@ -710,6 +720,18 @@ pub(crate) const INT_STATES: &[PrimDef] = &[
 #[rustfmt::skip]
 pub(crate) const INT_READ: PrimDef = PrimDef::row(Some("%int-tok-read"), None, 1, int_read_u);
 
+/// What a builtin type carries in its analyse slot where the reference has a C
+/// analyser: this engine reads the kind's syntax in Rust (`crate::form`), and
+/// reads it only while this is filed. The contest steps over it, and a call of
+/// it declines.
+fn builtin_syntax(_: &mut Objects, _: &[Obj]) -> Result<Obj, Cond> {
+    Ok(NIL)
+}
+
+#[rustfmt::skip]
+pub(crate) const BUILTIN_SYNTAX: PrimDef =
+    PrimDef::row(Some("%built-in-syntax"), None, 3, builtin_syntax_u);
+
 trait AsciiDigitU32 {
     fn is_ascii_digit_u32(&self) -> bool;
 }
@@ -720,6 +742,9 @@ impl AsciiDigitU32 for u32 {
 }
 
 // --- registration ------------------------------------------------------------
+
+/// A token base's input region: what x-lang's loader gives a file (64 KB).
+const TOK_REGION: usize = 1 << 16;
 
 /// `(base make-tok)` — a REAL base with an empty type-alist.
 ///
@@ -737,6 +762,16 @@ fn make_tok(e: &mut Engine, _base: Obj, _a: &[Obj]) -> EvalResult {
     let fo = e.objects.false_obj();
     e.envs.bind(&mut e.objects, env, f, fo);
     let base = crate::base::build(&mut e.objects, NIL, env);
+    // Its input rows are STACKS of one frame, as a session's are: a buffer
+    // with a region of its own, and a descriptor cell. x-lang's Lexer lends
+    // the session's descriptor to that cell and has `io read` take tokens here.
+    let region = e.objects.str_make(TOK_REGION);
+    let buf = e.objects.buf_writable(region, 0, 0);
+    let buffer = e.objects.spair(buf, NIL);
+    crate::base::set(&mut e.objects, base, crate::base::BUFFER, buffer);
+    let fd = e.objects.int(0);
+    let filein = e.objects.spair(fd, NIL);
+    crate::base::set(&mut e.objects, base, crate::base::FILEIN, filein);
     e.base_syms.insert(base, crate::symbols::Symbols::new());
     Ok(base)
 }
@@ -769,6 +804,7 @@ crate::uniform_value!(int_base_u, int_base, 3);
 crate::uniform_value!(int_digits_u, int_digits, 3);
 crate::uniform_value!(int_xdigits_u, int_xdigits, 3);
 crate::uniform_value!(int_read_u, int_read, 1);
+crate::uniform_value!(builtin_syntax_u, builtin_syntax, 3);
 crate::uniform_value!(make_u, make, 1);
 crate::uniform_value!(read_u, read, 1);
 crate::uniform_value!(tok_u, tok, 1);
@@ -926,5 +962,64 @@ mod tests {
         a.set_buf_cursor(b, 2);
         let c = last_char(&mut a, &[b]).expect("last-char");
         assert_eq!(a.as_char(c), b'2' as u32);
+    }
+
+    /// `reset` empties: nothing is left to read, and the next append is the
+    /// next byte read.
+    #[test]
+    fn reset_empties_the_buffer() {
+        let mut a = Objects::new();
+        let text = a.str_make(8);
+        let b = make(&mut a, &[text]).expect("make");
+        for c in *b"xy" {
+            let c = a.char_new(c as u32);
+            append(&mut a, &[b, c]).expect("append");
+        }
+        read(&mut a, &[b]).expect("read");
+        reset(&mut a, &[b]).expect("reset");
+        assert!(read(&mut a, &[b]).expect("read").is_nil());
+        let c = a.char_new(b'z' as u32);
+        append(&mut a, &[b, c]).expect("append");
+        let got = read(&mut a, &[b]).expect("read");
+        assert_eq!(a.as_char(got), b'z' as u32);
+    }
+
+    /// Bytes appended and read in turn go on past the region's length: what
+    /// was read makes room.
+    #[test]
+    fn append_reuses_the_room_of_what_was_read() {
+        let mut a = Objects::new();
+        let text = a.str_make(8);
+        let b = make(&mut a, &[text]).expect("make");
+        for i in 0..100u32 {
+            let c = a.char_new(97 + i % 26);
+            append(&mut a, &[b, c]).expect("append");
+            let got = read(&mut a, &[b]).expect("read");
+            assert_eq!(a.as_char(got), 97 + i % 26, "byte {}", i);
+        }
+    }
+
+    /// A read handler that answers the end marker ends the drive there, and
+    /// the marker is not one of the tokens.
+    #[test]
+    fn a_reader_that_answers_the_end_marker_ends_the_drive() {
+        let off = crate::objects::META_LEN * 8;
+        let src = format!(
+            r#"(def %setw (%coord (lit ptr) (lit set-word!)))
+               (def %o2p (%coord (lit obj) (lit ->ptr)))
+               (def %one (fn (_ n) (fn (_ b s c)
+                 (match ((= c n) (%seq (%setw (%o2p s) {off} 1) s)) (#t ())))))
+               (def tb ((%coord (lit base) (lit make-tok))))
+               (def %mt (%coord (lit base) (lit make-type)))
+               (%mt tb "A" (pair (pair (lit analyse) (%one 97))
+                                 (pair (pair (lit read) (fn (_ . args) 7)) ())))
+               (%mt tb "STOP" (pair (pair (lit analyse) (%one 46))
+                                    (pair (pair (lit read) (fn (_ . args) %token-eof)) ())))
+               (def ts ((%coord (lit tok) (lit read-str)) tb "a.a"))"#
+        );
+        assert!(crate::testkit::truthy(&format!(
+            "{} (match ((eq? (first ts) 7) (eq? (rest ts) ())) (#t ()))",
+            src
+        )));
     }
 }

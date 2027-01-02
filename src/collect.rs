@@ -400,6 +400,7 @@ impl crate::engine::Engine {
             self.objects.pair_type,
         ];
         r.push(self.objects.int_read);
+        r.push(self.objects.builtin_syntax);
         r.extend(self.objects.kind_handles.iter().copied());
         r.extend(self.objects.other_kind_handles.values().copied());
         r.extend(self.objects.int_states.iter().copied());
