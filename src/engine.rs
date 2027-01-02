@@ -262,6 +262,9 @@ impl Engine {
         let idx = e.prims.len();
         e.prims.push(crate::prims::tok::INT_READ);
         e.objects.int_read = e.objects.prim(idx);
+        let idx = e.prims.len();
+        e.prims.push(crate::prims::tok::BUILTIN_SYNTAX);
+        e.objects.builtin_syntax = e.objects.prim(idx);
 
         // The eval handlers: what a SYMBOL and a LIST mean when evaluated,
         // registered on the types like every other handler — the machine reads

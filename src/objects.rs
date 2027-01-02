@@ -306,6 +306,11 @@ pub struct Objects {
     pub(crate) loc_nodes: [Obj; 3],
     /// The INT token reader instruction, installed with the analyser states.
     pub(crate) int_read: Obj,
+    /// What the types whose syntax is read in Rust carry in their analyse
+    /// slot: lists, strings, characters, symbols. The reader reads a kind's
+    /// built-in syntax only while this is filed there (`Engine::reader_types`),
+    /// so taking a type's analysers off takes its syntax off.
+    pub(crate) builtin_syntax: Obj,
     /// The label every registered type TYPE carries in its own type word.
     ///
     /// x-lang derives this rather than being told it — `%reflect-spair-tw` is
@@ -471,6 +476,7 @@ impl Objects {
             state_nodes: [NIL; 4],
             loc_nodes: [NIL; 3],
             int_read: NIL,
+            builtin_syntax: NIL,
             spair_marker: NIL,
             pair_type: NIL,
             satom_marker: NIL,
@@ -793,6 +799,10 @@ impl Objects {
             self.type_set_handler(t, crate::vocabulary::Family::Analyse, sign);
             let read = self.int_read;
             self.type_set_handler(t, crate::vocabulary::Family::Read, read);
+        }
+        if [FLAG_SYM, FLAG_STR, FLAG_CHAR, FLAG_PAIR].contains(&key) {
+            let syntax = self.builtin_syntax;
+            self.type_set_handler(t, crate::vocabulary::Family::Analyse, syntax);
         }
         if key == FLAG_SYM {
             let h = self.eval_handlers[0];

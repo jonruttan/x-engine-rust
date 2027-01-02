@@ -180,8 +180,9 @@ invoked, and the refusal can be caught.
   base. A library `eval` handler therefore receives the environment as its
   second argument where the reference's reads it from the base.
 - **The built-in syntax is in Rust.** The reference puts it in handlers on
-  the built-in types, so a library can replace it. Here a library can put a
-  macro ahead of the built-in reader and cannot replace it.
+  the built-in types. Here each of those types carries a marker in its
+  analyse slot, and its syntax is read while the marker is there. A library
+  can put a macro ahead of it or take it off; it cannot call it as a handler.
 - **Instances are traced conservatively.** An object made with `obj make`
   holds words the library writes as it likes. The collector follows a word
   of one only when it is in the arena and aligned as an object is. Kinds

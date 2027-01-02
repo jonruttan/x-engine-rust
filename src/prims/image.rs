@@ -158,6 +158,7 @@ fn engine_statics(e: &Engine) -> HashMap<u64, u64> {
         (5, o.base_label_atom),
         (6, o.true_obj()),
         (7, o.false_obj()),
+        (8, o.builtin_syntax),
     ];
     keyed.extend(
         o.kind_handles
@@ -224,6 +225,7 @@ fn engine_static(e: &mut Engine, key: u64, name: &str) -> Obj {
         5 => o.base_label(),
         6 => o.true_obj(),
         7 => o.false_obj(),
+        8 => o.builtin_syntax,
         k if k & KEY_OTHER_HANDLE != 0 => o.kind_handle(Flags::new(k & !KEY_OTHER_HANDLE), name),
         k if k >= KEY_PRIM => {
             let idx = (k - KEY_PRIM) as usize;

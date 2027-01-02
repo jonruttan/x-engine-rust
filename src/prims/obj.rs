@@ -124,17 +124,26 @@ fn type_is(a_: &mut Objects, a: &[Obj]) -> Result<Obj, Cond> {
 /// answered "no such static member".
 ///
 /// The stamping did not cause that. It exposed it.
+///
+/// Nil when the base files no type under the handle, as the reference answers:
+/// a base `base make-tok` made has none, and a read handler runs in it.
 fn make_instance(e: &mut Engine, base: Obj, a: &[Obj]) -> EvalResult {
     let ty = e.resolve_type_in(base, a[0]);
+    if e.objects.is_handle(ty) {
+        return Ok(NIL);
+    }
     let o = e.objects.instance(ty, 2);
     e.objects.set_data(o, 0, a[1].word());
     Ok(o)
 }
 
-/// The type word is written from the operand, whatever it is. Whether that
-/// operand is a REGISTERED type is x-lang's question to ask.
+/// The type word is the operand's type in the current base, and the answer is
+/// nil for a handle the base does not file, as `make_instance`'s is.
 fn obj_make(e: &mut Engine, _base: Obj, a: &[Obj]) -> EvalResult {
     let ty = e.resolve_type(a[0]);
+    if e.objects.is_handle(ty) {
+        return Ok(NIL);
+    }
     let n = e.objects.as_int(a[1]).max(0) as usize;
     Ok(e.objects.instance(ty, n))
 }
@@ -202,6 +211,25 @@ pub const TABLE: &[PrimDef] = &[
 #[cfg(test)]
 mod tests {
     use crate::testkit::{eval_ok, truthy};
+
+    /// A token base files no types, so a handle finds none there and both
+    /// constructors answer nil, as the reference's do.
+    #[test]
+    fn a_type_the_base_does_not_file_makes_nothing() {
+        const P: &str = r#"
+            (def ty ((%coord (lit type) (lit make)) "SPOT" ()))
+            (def tb ((%coord (lit base) (lit make-tok))))
+            (def %in (fn (_ form) ((%coord (lit base) (lit eval)) tb form)))
+            (def %mki (%coord (lit type) (lit make-instance)))
+            (def %mk (%coord (lit obj) (lit make)))
+        "#;
+        let q = "(pair (lit_ op) (pair ty (pair 2 ())))";
+        for op in ["%mki", "%mk"] {
+            let form = q.replace("(lit_ op)", op);
+            assert!(!truthy(&format!("{} (eq? ({} ty 2) ())", P, op)), "{}", op);
+            assert!(truthy(&format!("{} (eq? (%in {}) ())", P, form)), "{}", op);
+        }
+    }
 
     /// The line x-engine-c draws, asserted in both directions so a future
     /// "simplification" to pure pointer identity fails here rather than as a
