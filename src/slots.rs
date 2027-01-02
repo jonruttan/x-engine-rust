@@ -149,9 +149,7 @@ impl Engine {
             }
             CALLABLE_CALL => {
                 let call = arg(self, 0);
-                let f = self.objects.first(call);
-                let args = self.objects.rest(call);
-                self.eval_call(f, args, env)?
+                self.callable_call_own(call, env)?
             }
             CALLABLE_APPLY => {
                 let call = arg(self, 0);

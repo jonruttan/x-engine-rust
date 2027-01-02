@@ -12,14 +12,14 @@
 //! conformance prelude relies on:
 //!
 //! ```text
-//!   (prims base)              the primitive catalogue
+//!   (env base f f)            the environment pair, (env . env-root)
 //!   (type-alist base r)       registered types, by name
 //!   (error-str base r r)      the last error's text
 //!   (err-line base r r r)
 //!   (err-file base r r r r)
 //!   (file-registry base r r r r r)
 //!   (obj-meta-extra base r r r r r r)
-//!   (env base r r r r r r r)  this base's environment
+//!   (prims base r r r r r r r) the primitive catalogue
 //! ```
 //!
 //! The STEPS are this engine's to choose — decision L1 exists so that a
@@ -38,14 +38,15 @@ use crate::objects::Objects;
 /// base-paths.x, and the two are checked against each other by
 /// [`tests::every_declared_route_resolves`].
 pub const ROUTES: &[&str] = &[
-    "prims",
+    // The environment pair, where x-engine-c keeps it: see `env_pair`.
+    "env",
     "type-alist",
     "error-str",
     "err-line",
     "err-file",
     "file-registry",
     "obj-meta-extra",
-    "env",
+    "prims",
     // --- the heap's registration lists, and the allocation ceiling ---
     // These are LISTS the engine prepends to, not collector internals.
     // x-lang's own note is explicit: a registered callable is "intended to be
@@ -80,10 +81,6 @@ pub const ROUTES: &[&str] = &[
     crate::vocabulary::ROUTE_ERROR_HANDLER,
     // The true SINGLETON, walked by name as `false` is.
     crate::vocabulary::ROUTE_TRUE,
-    // The ROOT environment, where top-level forms, `eval!` and the loader
-    // bind: `(Env root)` reads it. The `env` row holds the same environment,
-    // the one this base evaluates in.
-    crate::vocabulary::ROUTE_ENV_ROOT,
     // The raised-error value: one ERR, (code . subject), filled per raise.
     crate::vocabulary::ROUTE_ERR,
     // The ROOT CHAIN's field cell, as x-engine-c's heap-root-chain: its first
@@ -134,14 +131,13 @@ pub const TCO_ENV: usize = 21;
 pub const SIGINT: usize = 22;
 pub const ERROR_HANDLER: usize = 23;
 pub const TRUE: usize = 24;
-pub const ENV_ROOT: usize = 25;
-pub const ERR: usize = 26;
-pub const HEAP_ROOT_CHAIN: usize = 27;
+pub const ERR: usize = 25;
+pub const HEAP_ROOT_CHAIN: usize = 26;
 
 /// The `env` route, the reference's current-env field; a top-level form
 /// evaluates in `env_of`, the root slot.
-const ENV_SLOT: usize = 7;
-const PRIMS_SLOT: usize = 0;
+const ENV_SLOT: usize = 0;
+const PRIMS_SLOT: usize = 7;
 
 /// Build a base spine with every route present and nil-valued, then fill the
 /// two the engine sets itself.
@@ -229,13 +225,14 @@ pub fn fill(o: &mut Objects, base: Obj, catalogue: Obj, env: EnvId) {
     // printer knows (#54). Its bytes are this base's error-str row.
     let scratch = o.error_atom();
     set_slot(o, base, ERROR_STR, scratch);
+    // `(env . env-root)`, one step inside the slot: the running environment and
+    // the one top-level forms evaluate in. x-lang repoints the root with
+    // set-rest!, as it does the reference's.
     let env_obj = o.env_obj(env);
     set_slot(o, base, PRIMS_SLOT, catalogue);
-    set_slot(o, base, ENV_SLOT, env_obj);
-    // The root slot is the rest of a holder, so x-lang can repoint it with
-    // set-rest! as it does the reference's.
-    let root = o.spair(NIL, env_obj);
-    set_slot(o, base, ENV_ROOT, root);
+    let envs = o.spair(env_obj, env_obj);
+    let field = o.spair(envs, NIL);
+    set_slot(o, base, ENV_SLOT, field);
 
     // The library's own slots, laid out the way it reads them.
     // A fresh base's line counter reads 1: the first line of the source is
@@ -329,15 +326,22 @@ pub(crate) fn slot(o: &Objects, base: Obj, n: usize) -> Obj {
     o.first(cell(o, base, n))
 }
 
+/// The base's environment pair, `(env . env-root)`: the first of the first
+/// slot. x-engine-c keeps its pair at the same place, and a language may read
+/// it there by address from compiled code.
+pub fn env_pair(o: &Objects, base: Obj) -> Obj {
+    o.first(slot(o, base, ENV_SLOT))
+}
+
 /// The environment a top-level form evaluates in: the base's root slot.
 ///
-/// The rest of the env-root holder, as the reference's env-root is the rest
+/// The rest of the environment pair, as the reference's env-root is the rest
 /// half of its env pair. The engine reads it afresh for every top-level form,
 /// as `x_toplevel_enter` sets env from env-root, so x-lang moving the root
 /// slot (`%module-program!` gives a program its own environment under the
 /// platform's) moves where `include`, `eval!` and the program's forms bind.
 pub fn env_of(o: &Objects, base: Obj) -> EnvId {
-    o.env_id(o.rest(slot(o, base, ENV_ROOT)))
+    o.env_id(o.rest(env_pair(o, base)))
 }
 
 pub fn catalogue_of(o: &Objects, base: Obj) -> Obj {
@@ -469,6 +473,19 @@ mod tests {
         let base = build(&mut o, catalogue, EnvId::from_word(crate::obj::Word(3)));
         assert_eq!(catalogue_of(&o, base), catalogue);
         assert_eq!(env_of(&o, base), EnvId::from_word(crate::obj::Word(3)));
+    }
+
+    /// The environment pair is the first of the first of the first of the
+    /// base, `(env . env-root)`: x-lang reads it there from compiled code.
+    #[test]
+    fn the_environment_pair_sits_where_the_reference_keeps_it() {
+        let mut o = Objects::new();
+        let env = EnvId::from_word(crate::obj::Word(3));
+        let base = build(&mut o, NIL, env);
+        let pair = o.first(o.first(o.first(base)));
+        assert_eq!(pair, env_pair(&o, base));
+        assert_eq!(o.first(pair), env.obj());
+        assert_eq!(o.rest(pair), env.obj());
     }
 
     /// Two bases are distinct spines: writing one must not disturb the other.

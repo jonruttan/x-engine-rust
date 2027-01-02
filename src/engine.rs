@@ -118,6 +118,12 @@ pub struct Engine {
     pub(crate) foreign_spines: Vec<Obj>,
     /// How many foreign applications are in flight.
     pub(crate) foreign_depth: usize,
+    /// The cells of a call through a stored callable-call routine, one pair
+    /// per depth, as `foreign_spines` keeps one: `(handler . operands)` and
+    /// `operands`, `(operator . args)`. Rooted while in use.
+    pub(crate) call_cells: Vec<(Obj, Obj)>,
+    /// How many calls through a stored callable-call routine are in flight.
+    pub(crate) call_depth: usize,
     /// Every capture's snapshot, keyed by continuation id. Purged when the
     /// continuation object itself is swept.
     pub(crate) cont_snapshots: std::collections::HashMap<u64, crate::eval::ContSnapshot>,
@@ -203,6 +209,8 @@ impl Engine {
             jit_env: None,
             foreign_spines: Vec::new(),
             foreign_depth: 0,
+            call_cells: Vec::new(),
+            call_depth: 0,
             cont_snapshots: std::collections::HashMap::new(),
             base_syms: HashMap::new(),
             alloc_limit: None,
@@ -279,6 +287,10 @@ impl Engine {
         let idx = e.prims.len();
         e.prims.push(crate::prims::core::LIST_CALL);
         e.objects.list_call_handler = e.objects.prim(idx);
+        // The STRING type's: a byte, or a run of them.
+        let idx = e.prims.len();
+        e.prims.push(crate::prims::core::STR_CALL);
+        e.objects.str_call_handler = e.objects.prim(idx);
 
         // The `%isa-values` objects, made BEFORE the first base, because every
         // base binds them and the root base is made the same way as any other.

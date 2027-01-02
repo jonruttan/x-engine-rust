@@ -13,7 +13,7 @@
 ;   (nil)                the end of a list
 ;
 ; THIS ENGINE'S BASE IS A FLAT SPINE (see base-paths.x).  A route that ends at
-; a spine pair or a holder whose first is the value is a cell; env-root and
+; a spine pair or a holder whose first is the value is a cell; env, env-root and
 ; save-stack reach their value itself, as the reference's slots of those
 ; names do.  The names are the ones x-engine-c's layout builds that this base
 ; also carries; token-cache, eval-list, file and parent are not carried, and
@@ -23,7 +23,7 @@
   (build
     (pair
       (node env
-        (cell env)
+        (slot env)
         (slot env-root))
       (node ctrl
         (pair (slot save-stack)

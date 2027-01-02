@@ -33,14 +33,19 @@
 ;   (<name> base <step> ...)
 
 (def %base-paths (lit (
-  (prims base f)                ; the primitive catalogue, ((ns . ((method . prim) ...)) ...)
+  ; The environment pair, (env . env-root): the running environment, and the
+  ; one a top-level form evaluates in, whose bindings are a tree.  These two
+  ; sit where x-engine-c's do: x/type/bounded-base.x reads them there from
+  ; compiled code, which cannot walk a route by name.
+  (env base f f f)              ; the running environment, a first-class value
+  (env-root base f f f r)
   (type-alist base f r)         ; registered types, by name
   (error-str base f r r)        ; the last error's text
   (err-line base f r r r)
   (err-file base f r r r r)
   (file-registry base f r r r r r)
   (obj-meta-extra base f r r r r r r)
-  (env base f r r r r r r r)    ; this base's environment, as a first-class value
+  (prims base f r r r r r r r)  ; the primitive catalogue, ((ns . ((method . prim) ...)) ...)
 
   ; --- the heap's registration lists, and the allocation ceiling ---
   ; LISTS the engine prepends to, not collector internals: a registered callable
@@ -83,15 +88,12 @@
   (error-handler base f r r r r r r r r r r r r r r r r r r r r r r r)
   ; The true SINGLETON, a row that lands on the value as false's is.
   (true          base f r r r r r r r r r r r r r r r r r r r r r r r r f)
-  ; The root environment holder, whose rest is the environment a top-level
-  ; form evaluates in, (bindings . ()), whose bindings are a tree.
-  (env-root base f r r r r r r r r r r r r r r r r r r r r r r r r r f r)
   ; The raised-error value: one ERR, (code . subject), each a string atom a
   ; raise repoints.  x-lang reaches its type through it.
-  (err base f r r r r r r r r r r r r r r r r r r r r r r r r r r f)
+  (err base f r r r r r r r r r r r r r r r r r r r r r r r r r f)
   ; The root chain's field cell, whose first word heads the chain of
   ; off-heap cells compiled frames link in, as x-engine-c's row is.
-  (heap-root-chain base f r r r r r r r r r r r r r r r r r r r r r r r r r r r f)
+  (heap-root-chain base f r r r r r r r r r r r r r r r r r r r r r r r r r r f)
 
   ; --- routes rooted at a TYPE OBJECT, not at the base ---
   ; These steps are the REFERENCE ENGINE'S, chosen

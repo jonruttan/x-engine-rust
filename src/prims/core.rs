@@ -32,7 +32,7 @@ pub(crate) fn list_eval(e: &mut Engine, form: Obj, env: EnvId) -> EvalResult {
     let head = e.objects.first(form);
     let args = e.objects.rest(form);
     let callee = e.eval(head, env)?;
-    match e.combine(callee, args, env) {
+    match e.call(callee, args, env) {
         Some(r) => r,
         None => Ok(form),
     }
@@ -161,6 +161,41 @@ fn list_call(e: &mut Engine, callee: Obj, args: Obj, env: EnvId) -> EvalResult {
 #[rustfmt::skip]
 pub(crate) const LIST_CALL: PrimDef =
     PrimDef::handler(Some("%list-call"), list_call);
+
+/// The STRING type's call handler — the reference's `x_type_str_call`, which
+/// reads bytes: `(s i)` is the character at byte `i`, a negative index
+/// counting from the end, and `(s start len)` the substring. Arguments
+/// evaluate. Out of range answers nil, and a slice stops at the text's end.
+///
+/// x-lang puts a code-point handler ahead of this one on its own base. A base
+/// it has loaded nothing into has this alone, and a bounded base knows a
+/// string's call from a function's by finding it on the type.
+fn str_call(e: &mut Engine, callee: Obj, args: Obj, env: EnvId) -> EvalResult {
+    if args.is_nil() {
+        return Ok(crate::obj::NIL);
+    }
+    let two = !e.objects.rest(args).is_nil();
+    let vals = e.eargs(args, env, if two { 2 } else { 1 })?;
+    let bytes = e.objects.bytes_of(callee);
+    let len = bytes.len() as i64;
+    let at = e.objects.as_int(vals[0]);
+    if two {
+        let from = at.clamp(0, len);
+        let to = from
+            .saturating_add(e.objects.as_int(vals[1]).max(0))
+            .min(len);
+        return Ok(e.objects.str_from_bytes(&bytes[from as usize..to as usize]));
+    }
+    let at = if at < 0 { at + len } else { at };
+    Ok(match usize::try_from(at).ok().and_then(|i| bytes.get(i)) {
+        Some(&c) => e.objects.char_new(c as u32),
+        None => crate::obj::NIL,
+    })
+}
+
+#[rustfmt::skip]
+pub(crate) const STR_CALL: PrimDef =
+    PrimDef::handler(Some("%str-call"), str_call);
 
 /// The handler table, minted at registration: symbol, then list. Each handler
 /// follows the operative calling convention — a handler receives the FORM raw and the environment, which is the engine
@@ -376,5 +411,16 @@ mod tests {
     #[test]
     fn base_is_not_nil() {
         assert!(truthy("(match ((eq? (%base) ()) ()) (#t 1))"));
+    }
+
+    /// A string is called as a list is: one byte, or a run of them, and nil
+    /// or a shorter run past its end.
+    #[test]
+    fn a_string_called_answers_its_bytes() {
+        assert!(truthy(r#"(eq? ("abc" 1) 98)"#));
+        assert!(truthy(r#"(eq? ("abc" (- 0 1)) 99)"#));
+        assert!(truthy(r#"(eq? ("abc" 100000000) ())"#));
+        assert_eq!(crate::testkit::str_of(r#"("abcd" 1 2)"#), "bc");
+        assert_eq!(crate::testkit::str_of(r#"("abcd" 2 9)"#), "cd");
     }
 }

@@ -406,6 +406,7 @@ impl crate::engine::Engine {
         r.extend(self.objects.eval_handlers.iter().copied());
         r.push(self.objects.callable_call_handler);
         r.push(self.objects.list_call_handler);
+        r.push(self.objects.str_call_handler);
 
         r.extend(self.objects.interned());
         for (name, obj) in &self.prim_bindings {
@@ -420,6 +421,8 @@ impl crate::engine::Engine {
         r.extend(self.base_stack.iter().copied());
         r.extend(self.roots.iter().copied());
         r.extend(self.foreign_spines.iter().copied());
+        r.extend(self.call_cells.iter().map(|c| c.0));
+        r.extend(self.call_cells.iter().map(|c| c.1));
 
         // The library's OWN roots — `heap mark-root!`. Named explicitly, as
         // the reference's third mark pass names them, so the guarantee the
